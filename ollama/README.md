@@ -2,9 +2,24 @@
 
 [Ollama](https://ollama.com) runs the models. It runs directly on the host so it can use the GPU.
 
+## Prerequisites
+
+Install the following packages to get started. See [Install
+Ollama](https://ollama.com/download/linux) for details.
+
+```
+# Install Ollama. 
+curl -fsSL https://ollama.com/install.sh | sh
+# Install performance for GPUs tools. 
+sudo apt update 
+sudo apt install nvtop
+sudo apt install htop
+```
+
 ## Models
 
-The agent needs a model that supports tool calling. The default is small and quick:
+The agent needs a model that supports tool calling. The default is small
+and quick:
 
 ```bash
 ollama pull qwen3.5:4b
@@ -19,15 +34,19 @@ Speeds measured on a Radeon 860M, with a 2,048-token context:
 
 Use another model with the agent's `--model` option.
 
-## AMD integrated GPU
+## AMD integrated GPU Settings
 
-Ollama ignores integrated GPUs by default. To enable a Radeon 840M/860M, run `sudo systemctl edit --full ollama` and add this under `[Service]`:
+Ollama ignores some integrated GPUs by default, e.g. Radeon 840M/860M.
+Suppose you are running on an AMD Ryzen with a Radeon 840M/860M iGPU.
+To enable it to run, issue `sudo systemctl edit --full ollama` and
+add the following under `[Service]`:
 
 ```ini
 Environment="OLLAMA_IGPU_ENABLE=1"
 ```
 
-Don't set `HSA_OVERRIDE_GFX_VERSION`; without it, Ollama uses its Vulkan backend. Then restart:
+Don't set `HSA_OVERRIDE_GFX_VERSION`; without it, Ollama uses its Vulkan
+backend. Then restart:
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl restart ollama
@@ -35,9 +54,12 @@ sudo systemctl daemon-reload && sudo systemctl restart ollama
 
 After a query, `ollama ps` should show `100% GPU`.
 
-## Context size
+## Setting Ollama Context size
 
-`agent-ollama.py` asks for the context size it needs. `agent-openai.py` can't, so it uses Ollama's default, which was 32,768 tokens on this hardware. To raise it, add this to the service in the same way, then restart:
+`agent-ollama.py` asks for the context size it needs. `agent-openai.py`
+can't, so it uses Ollama's default, which was 32,768 tokens on this
+hardware. To raise it, add this to the service in the same way, then
+restart:
 
 ```ini
 Environment="OLLAMA_CONTEXT_LENGTH=65536"

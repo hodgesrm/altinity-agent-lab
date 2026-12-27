@@ -50,13 +50,17 @@ sudo usermod -aG docker $USER
 
 ## Start
 
-Run these from this `clickhouse` directory. The first command creates `.env` with a random password:
+Run these from this `clickhouse` directory. The first command creates
+`.env` with a random password:
 
 ```bash
 sed "s/^AGENT_PASSWORD=.*/AGENT_PASSWORD=$(openssl rand -hex 16)/" .env.example > .env && chmod 600 .env
 docker compose up -d --wait
 python3 check.py
 ```
+
+Note: If you choose your own password, use only letters or digits. 
+Special characters like '&' can stop the server or cause other problems. 
 
 `check.py` connects to the MCP server, runs a query, and confirms that writes are refused. Every line should start with `ok`.
 
