@@ -11,7 +11,7 @@ A small command-line agent with no packages to install. It talks to Ollama direc
 | `mcp_tools.py` | Connects to MCP servers and calls their tools |
 | `mcp.json` | The list of MCP servers |
 
-It needs Python 3 and a running Ollama; see [../ollama](../ollama/README.md). Run all commands below from this `agent` directory.
+It needs Python 3 and a running Ollama; see [../model](../model/README.md). Run all commands below from this `agent` directory.
 
 ## Run
 

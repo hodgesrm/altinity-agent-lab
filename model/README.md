@@ -1,0 +1,274 @@
+# Step 1: Get a model running
+
+In this step you find out what your computer can run, install [Ollama](https://ollama.com), and start your first local model. You need a Linux or macOS computer, ideally with a GPU and 16 GiB of free memory, and Python 3. Integrated GPUs are fine.
+
+- [Quick start](#quick-start): the steps to follow
+- [Reference](#reference): how it works, other models, GPU setup and troubleshooting
+
+## Quick start
+
+Run all commands from this `model` directory.
+
+### 1. Check your hardware
+
+```bash
+python3 hardware.py
+```
+
+It shows your CPU, memory and GPU, and suggests a model. For example:
+
+```
+CPU      AMD Ryzen AI 7 PRO 350 w/ Radeon 860M, 16 threads
+Memory   53.6 GiB, 37.9 GiB free
+GPU      AMD Radeon 840M / 860M Graphics
+         shares the computer's memory, can use up to 34.8 GiB
+
+A model can use about 34.8 GiB on the AMD Radeon 840M / 860M Graphics.
+Start with:           qwen3.5:4b
+Largest that may fit: qwen3.5:27b (slower)
+```
+
+The steps below use `qwen3.5:4b`. If the script suggests another model, use that name instead.
+
+### 2. Install Ollama and monitoring tools
+
+Ollama runs the models. `htop` shows what the CPU and memory are doing, and `nvtop` does the same for the GPU.
+
+**Linux** (Ubuntu or Debian; elsewhere, use your own package manager for the tools):
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+sudo apt update
+sudo apt install htop nvtop
+```
+
+**macOS** (version 14 or newer; the tools need [Homebrew](https://brew.sh)):
+
+1. Download [Ollama](https://ollama.com/download/mac), move it to Applications and open it. Let it add the `ollama` command if it asks.
+2. Install the tools:
+
+   ```bash
+   brew install htop nvtop
+   ```
+
+Check that Ollama is running:
+
+```bash
+curl http://localhost:11434/api/version
+```
+
+### 3. Run your first model
+
+```bash
+ollama pull qwen3.5:4b      # a 3.3 GB download
+ollama run qwen3.5:4b
+```
+
+Ask it something, and type `/bye` to leave. To watch the GPU work, run `nvtop` in a second terminal while it answers.
+
+### 4. Measure it
+
+```bash
+python3 benchmark.py
+```
+
+```
+Model           qwen3.5:4b
+Context         32,768 tokens
+Memory used     4.2 GB
+On the GPU      100%
+Reads prompts   448 tokens/s
+Writes replies  23.2 tokens/s
+Calls tools     yes
+Typical turn    19.8 s
+Test time       10.5 s
+```
+
+It prints a dot every 3 seconds while it works. `Typical turn` estimates how long the agent would wait for a 5,000-token prompt and a 200-token answer. `Test time` includes loading the model if it isn't already in memory.
+
+`On the GPU` should be 100%. If you have a GPU and see less, go to [GPU setup](#gpu-setup). To try other models, see [Comparing models](#comparing-models).
+
+### 5. Call it over HTTP
+
+Programs use the model through Ollama's HTTP API:
+
+```bash
+curl http://localhost:11434/api/chat -d '{
+  "model": "qwen3.5:4b",
+  "stream": false,
+  "think": false,
+  "messages": [{"role": "user", "content": "What is ClickHouse? Answer in one sentence."}]
+}'
+```
+
+The answer is in `message.content`. The agent is built on this one call.
+
+**Next:** [Step 2, the agent](../agent/README.md).
+
+## Reference
+
+### What matters in your hardware
+
+| Hardware | What it affects |
+|---|---|
+| Amount of memory the GPU can use | Which models and context sizes fit |
+| Speed of that memory | How fast the model writes replies |
+| GPU computing power | How fast the model reads prompts |
+
+A graphics card has its own memory, and a model runs at full speed only if it fits there. Integrated GPUs and Apple Silicon share the computer's memory, so they can fit larger models but usually run them more slowly. Other programs use that memory too.
+
+An agent sends long prompts, because they include its instructions, the conversation and any query results. That makes reading speed important, and it's where a GPU helps most. The same laptop with and without its integrated GPU:
+
+| `qwen3.5:4b` on a Radeon 860M laptop | Reads prompts | Writes replies |
+|---|---|---|
+| GPU | 438 tokens/s | 23 tokens/s |
+| CPU only (`benchmark.py --cpu`) | 138 tokens/s | 17 tokens/s |
+
+### Choosing a model
+
+The agent needs a model that can call tools; `benchmark.py` tells you whether yours can. `hardware.py` chooses from these:
+
+| Model | Download | Free memory to have |
+|---|---|---|
+| `qwen3.5:2b` | 2.7 GB | 4 GiB |
+| `qwen3.5:4b` | 3.3 GB | 6 GiB |
+| `qwen3.5:9b` | 6.6 GB | 10 GiB |
+| `qwen3.5:27b` | 17 GB | 22 GiB |
+
+The free memory allows for a 32,768-token context and some room to spare. The figure for `4b` is based on measurement; the others are estimates.
+
+Larger models usually give better answers but are slower. On the laptop above, a 27B model (`qwen3.8:27b`) read 73 tokens/s and wrote 6. On shared memory, start with `4b` even if a larger one fits. Smaller models make more mistakes when using tools.
+
+### Comparing models
+
+1. Find a model in Ollama's [library](https://ollama.com/library). Choose one marked `tools`; its Tags page shows the sizes available.
+2. Download it:
+
+   ```bash
+   ollama pull qwen3.5:2b
+   ```
+
+3. List the models you have, and whether they can call tools:
+
+   ```bash
+   python3 benchmark.py --list
+   ```
+
+4. Measure one model, or several to compare them:
+
+   ```bash
+   python3 benchmark.py --model qwen3.5:2b
+   python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output horizontal
+   ```
+
+This measures speed, not quality. To judge the answers, ask each model the same questions with `ollama run NAME`, or use the agent's `--model` option. Delete models you don't want with `ollama rm NAME`.
+
+### Benchmark options
+
+| Option | Action |
+|---|---|
+| `--model NAME ...` | Measure one or more models |
+| `--list` | List downloaded models and whether they can call tools |
+| `--output vertical` | One value per line (the default) |
+| `--output horizontal` | One model per line |
+| `--output csv` | One model per line, with a header, for a spreadsheet |
+| `--quiet` | Show only results and errors |
+| `--verbose` | Also show each prompt and the model's reply |
+| `--context TOKENS` | Use another context size |
+| `--cpu` | Use only the CPU, to compare |
+
+To save results for a spreadsheet:
+
+```bash
+python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output csv > results.csv
+```
+
+Only results go into the file; progress and warnings still appear on the screen.
+
+The test sends about 1,500 tokens of made-up log lines and asks for a story, which it stops at 128 tokens. Use `--verbose` to see both.
+
+### Context size
+
+The context is everything the model can take into account at once, measured in tokens (a token is part of a word). A larger one uses more memory: `qwen3.5:4b` takes 4.2 GB at 32,768 tokens and 5.7 GB at 65,536.
+
+The agent asks Ollama for the size it needs, so Ollama itself needs no setting. To try a size, use `python3 benchmark.py --context 65536`.
+
+### GPU setup
+
+First check whether the GPU is being used. Run a model, then:
+
+```bash
+ollama ps
+```
+
+`PROCESSOR` should show `100% GPU`. If it shows some CPU use, the model may simply be too big, so try a smaller one. If it's all CPU, find your GPU below. Ollama's [GPU page](https://docs.ollama.com/gpu) lists what is supported.
+
+**Apple Silicon:** works without setup. Don't run Ollama in Docker on a Mac, because containers there can't use the GPU. Intel Macs use the CPU only.
+
+**NVIDIA:** needs NVIDIA's driver, version 550 or newer (570 for some older cards). `nvidia-smi` should list your GPU. If Ollama goes back to the CPU after the computer sleeps, run:
+
+```bash
+sudo rmmod nvidia_uvm && sudo modprobe nvidia_uvm
+```
+
+**AMD integrated GPUs on Linux:** Ollama ignores some of these by default, such as the Radeon 840M and 860M. To enable them, open the service settings:
+
+```bash
+sudo systemctl edit ollama
+```
+
+Add these lines where the file says to, and save. If there's already an 
+Environment line, e.g., for PATH, add yours on a new line. 
+
+```ini
+[Service]
+Environment="OLLAMA_IGPU_ENABLE=1"
+```
+
+Then restart Ollama:
+
+```bash
+sudo systemctl restart ollama
+```
+
+Don't set `HSA_OVERRIDE_GFX_VERSION`, although many guides suggest it. On the 860M, Ollama works through Vulkan without it.
+
+**AMD graphics cards on Linux:** need AMD's ROCm 7 driver; see the GPU page.
+
+**Intel GPUs on Linux:** Ollama uses Vulkan, which may need extra packages from your distribution.
+
+### Changing Ollama's settings
+
+Ollama reads its settings from environment variables when it starts.
+
+- **Linux:** use `sudo systemctl edit ollama` as shown above. Avoid `--full`, because it changes a file that Ollama's installer replaces when you upgrade.
+- **macOS:** run, for example, `launchctl setenv OLLAMA_KEEP_ALIVE 30m`, then quit and reopen Ollama.
+
+### Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| `Cannot reach Ollama` | Linux: `sudo systemctl restart ollama`. macOS: open the Ollama app. |
+| Slow replies | Check `ollama ps`, then see [GPU setup](#gpu-setup) |
+| The first reply is slow, later ones aren't | Normal: Ollama is loading the model. It unloads it after 5 idle minutes. |
+| The computer slows down or runs out of memory | Use a smaller model or context, and free memory with `ollama stop qwen3.5:4b` |
+
+Ollama's log shows which GPUs it found when it started:
+
+```bash
+journalctl -u ollama --no-pager --pager-end   # Linux
+cat ~/.ollama/logs/server.log                 # macOS
+```
+
+### Useful commands
+
+| Command | Action |
+|---|---|
+| `ollama list` | List downloaded models and their sizes |
+| `ollama ps` | Show loaded models and whether they are on the GPU |
+| `ollama stop NAME` | Unload a model from memory |
+| `ollama rm NAME` | Delete a downloaded model |
+
+### Tests
+
+`python3 tests/test_model.py` tests the two scripts. It needs neither Ollama nor a GPU.

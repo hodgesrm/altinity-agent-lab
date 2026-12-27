@@ -13,8 +13,8 @@ A small AI agent that runs entirely on your own machine. It demonstrates:
 
 | Directory | Contents |
 |---|---|
+| [model](model/README.md) | Checking your hardware, installing Ollama and running a model |
 | [agent](agent/README.md) | The command-line agent, its skills and its tests |
-| [ollama](ollama/README.md) | Setting up Ollama, the GPU and models |
 | [clickhouse](clickhouse/README.md) | ClickHouse with sample data and its MCP server, in Docker Compose |
 
 ```
@@ -25,10 +25,9 @@ agent (Python) --HTTP--> Ollama (runs the model on the GPU)
 
 ## Quick start
 
-With [Ollama set up](ollama/README.md):
+With [Ollama and a model running](model/README.md):
 
 ```bash
-ollama pull qwen3.5:4b
 cd agent
 python3 agent.py
 ```
@@ -44,6 +43,7 @@ python3 agent.py --mcp clickhouse "Something went wrong in our online shop on 5 
 ## Test
 
 ```bash
+python3 model/tests/test_model.py
 cd agent
 python3 tests/test_skills.py
 python3 tests/test_mcp.py
