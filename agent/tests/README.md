@@ -4,7 +4,7 @@ A basic check that an agent implementation works. The same tests run against any
 
 ## Run
 
-From the project directory, give the agent's file:
+From the `agent` directory, give the agent's file:
 
 ```bash
 python3 tests/test_agent.py agent-openai.py
