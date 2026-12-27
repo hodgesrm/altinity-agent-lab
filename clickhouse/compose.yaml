@@ -1,0 +1,56 @@
+# ClickHouse with sample data, and an MCP server for it at http://localhost:8080/mcp
+name: agent-demo
+
+services:
+  clickhouse:
+    image: altinity/clickhouse-server:26.8.65.20001.altinityantalya
+    environment:
+      AGENT_PASSWORD: ${AGENT_PASSWORD:?create a .env file first, see README.md}
+      CLICKHOUSE_SKIP_USER_SETUP: "1"  # users.xml sets up all users
+    volumes:
+      - data:/var/lib/clickhouse
+      - ./init:/docker-entrypoint-initdb.d:ro  # runs only when the data volume is empty
+      - ./users.xml:/etc/clickhouse-server/users.d/demo.xml:ro
+    ulimits:
+      nofile: 262144
+    # No ports are published: only the MCP server needs to reach ClickHouse.
+    healthcheck:
+      # Over the network name, which answers only once the init scripts are done.
+      test: ["CMD-SHELL", "wget -q --spider http://$$(hostname):8123/ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  mcp:
+    image: ghcr.io/altinity/altinity-mcp:1.7.2
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: demo
+      CLICKHOUSE_USERNAME: agent
+      CLICKHOUSE_PASSWORD: ${AGENT_PASSWORD}
+      CLICKHOUSE_READ_ONLY: "true"
+      CLICKHOUSE_MAX_EXECUTION_TIME: "30"
+      CLICKHOUSE_MAX_RESULT_ROWS: "100"      # keep results small enough
+      CLICKHOUSE_MAX_RESULT_BYTES: "20000"   # for a local model's context
+      MCP_TRANSPORT: http
+      MCP_CORS_ORIGIN: http://localhost      # the default lets any web page call it
+    ports:
+      # This computer only: the MCP server has no authentication of its own.
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  data:

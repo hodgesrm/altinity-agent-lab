@@ -1,0 +1,29 @@
+<clickhouse>
+  <profiles>
+    <agent>
+      <!-- 2 = read only, but may change settings, which the MCP server does to limit results -->
+      <readonly>2</readonly>
+    </agent>
+  </profiles>
+  <users>
+    <!-- The administrator: no password, but only usable from inside the container -->
+    <default>
+      <networks replace="replace">
+        <ip>::1</ip>
+        <ip>127.0.0.1</ip>
+      </networks>
+    </default>
+    <!-- The user the MCP server connects as -->
+    <agent>
+      <password from_env="AGENT_PASSWORD"/>
+      <profile>agent</profile>
+      <quota>default</quota>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <grants>
+        <query>GRANT SELECT ON demo.*</query>
+      </grants>
+    </agent>
+  </users>
+</clickhouse>

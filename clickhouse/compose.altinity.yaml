@@ -1,0 +1,31 @@
+# An MCP server for an Altinity.Cloud cluster, at http://localhost:8081/mcp
+# It can run alongside compose.yaml.
+name: agent-altinity
+
+services:
+  mcp:
+    image: ghcr.io/altinity/altinity-mcp:1.7.2
+    environment:
+      CLICKHOUSE_HOST: ${ALTINITY_HOST:?set ALTINITY_HOST in .env}
+      CLICKHOUSE_PORT: ${ALTINITY_PORT:-8443}
+      CLICKHOUSE_TLS: "true"
+      CLICKHOUSE_DATABASE: ${ALTINITY_DATABASE:-default}
+      CLICKHOUSE_USERNAME: ${ALTINITY_USER:?set ALTINITY_USER in .env}
+      CLICKHOUSE_PASSWORD: ${ALTINITY_PASSWORD:?set ALTINITY_PASSWORD in .env}
+      CLICKHOUSE_READ_ONLY: "true"
+      CLICKHOUSE_MAX_EXECUTION_TIME: "30"
+      CLICKHOUSE_MAX_RESULT_ROWS: "100"
+      CLICKHOUSE_MAX_RESULT_BYTES: "20000"
+      MCP_TRANSPORT: http
+      MCP_CORS_ORIGIN: http://localhost
+    ports:
+      - "127.0.0.1:8081:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
