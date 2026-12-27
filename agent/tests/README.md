@@ -11,13 +11,14 @@ python3 tests/test_agent.py agent-openai.py
 python3 tests/test_agent.py agent-ollama.py
 ```
 
-`tests/test_skills.py` checks how skill files are read. It needs no model or agent:
+Two more files test the shared parts: how skill files are read, and the MCP client, using the small server in `fake_mcp.py`. They need no model, agent or ClickHouse:
 
 ```bash
 python3 tests/test_skills.py
+python3 tests/test_mcp.py
 ```
 
-The exit code is 0 if everything passes. A full run takes about 30 seconds on a Radeon 860M, and needs Ollama running with `qwen3.5:4b`.
+The exit code is 0 if everything passes. A full run takes about 40 seconds on a Radeon 860M, and needs Ollama running with `qwen3.5:4b`.
 
 | Option | Effect |
 |---|---|
@@ -30,8 +31,8 @@ Run one agent at a time: they load the model with different context sizes, so ru
 
 ## What is tested
 
-- **Offline:** skill commands, `/set`, `/system`, `/history`, `/clear`, `/save`, `/load` and `/quit`, bad input, and an unreachable server.
-- **Live:** the model loading a skill, skills surviving compaction, replies, system prompt, memory of earlier turns, reply length limit, tool calls, manual and automatic compaction, oversized messages, and the command line.
+- **Offline:** skill commands, MCP commands and approval, `/set`, `/system`, `/history`, `/clear`, `/save`, `/load` and `/quit`, bad input, and an unreachable server.
+- **Live:** the model loading a skill, using an MCP tool, answering when it runs out of tool calls, skills surviving compaction, replies, system prompt, memory of earlier turns, reply length limit, tool calls, manual and automatic compaction, oversized messages, and the command line.
 
 Live tests depend on what the model says. They use temperature 0 and simple questions, but a different or smaller model may fail some of them.
 
@@ -42,7 +43,7 @@ The easiest way is to subclass `BaseAgent` from `agent_core.py` and write `call(
 A Python file that can be run as a script and defines:
 
 - `TOOLS`: a dict that includes `get_time`, whose `"run"` entry is the function to call
-- `Agent(model, host, skills_dir=None)`, with no skills if `skills_dir` is not given:
+- `Agent(model, host, skills_dir=None, mcp_config=None)`, with no skills or MCP servers if they are not given:
 
 | Member | Meaning |
 |---|---|

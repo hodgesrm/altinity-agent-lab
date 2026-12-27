@@ -1,13 +1,15 @@
-"""Everything the agents share: tools, skills, history, compaction and commands.
+"""Everything the agents share: tools, skills, MCP, history, compaction and commands.
 
 An agent file subclasses BaseAgent, implements call(), and passes the class to main().
 """
 import argparse
 import json
+import sys
 import urllib.error
 from datetime import datetime
 from pathlib import Path
 
+import mcp_tools
 import skills
 
 try:
@@ -17,8 +19,9 @@ except ImportError:
 
 COMPACT_AT = 0.75     # auto-compact when the next prompt would pass this share of num_ctx
 KEEP_TURNS = 2        # recent turns kept word for word when compacting
-MAX_TOOL_ROUNDS = 5   # model calls allowed per query
+MAX_TOOL_ROUNDS = 12  # model calls allowed per query
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+MCP_CONFIG = Path(__file__).resolve().parent / "mcp.json"
 
 HELP = """\
   /system [text]       show or replace the system prompt
@@ -26,6 +29,8 @@ HELP = """\
   /model [name]        show or switch the model
   /skills              list skills
   /skill NAME [text]   load a skill, and optionally ask something
+  /mcp                 list MCP servers and their tools
+  /mcp connect NAME    connect to a server; /mcp disconnect NAME to stop using it
   /stats               context use and speed of the last call
   /compact             summarize older turns now
   /history             show exactly what is sent to the model
@@ -56,6 +61,11 @@ def dim(text):
     return f"\033[2m{text}\033[0m"
 
 
+def printable(text):
+    """Show control characters as codes, so text from a model can't disguise itself."""
+    return "".join(c if c.isprintable() or c in "\n\t" else f"\\x{ord(c):02x}" for c in text)
+
+
 def estimate_tokens(messages):
     """Rough guess (4 chars per token), used only until the server gives a real count."""
     return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 4
@@ -65,11 +75,14 @@ class BaseAgent:
     default_label = "model default"  # shown by /set for parameters never set
     ignored_params = {}              # parameter name -> warning shown when it is set
 
-    def __init__(self, model, host, skills_dir=None):
+    def __init__(self, model, host, skills_dir=None, mcp_config=None):
         self.model, self.host = model, host.rstrip("/")
         self.system = "You are a helpful assistant. Be concise."
         self.params = {"temperature": 0.7, "num_ctx": 32768, "num_predict": 1024, "think": False}
         self.skills, self.skill_problems = skills.discover(skills_dir) if skills_dir else ({}, [])
+        self.mcp_config = mcp_config
+        self.servers = {}      # connected MCP servers, by name
+        self.approved = set()  # MCP tools the user has allowed for this session
         self.clear()
 
     # --- For each agent file to provide ---
@@ -117,11 +130,22 @@ class BaseAgent:
     # --- Tools and skills ---
 
     def tools(self):
-        """The tools on offer now. Other sources of tools can be added here."""
+        """The tools on offer now: built in, for skills, and from MCP servers.
+
+        MCP tools are named server__tool and need approval unless trusted.
+        """
+        return {**TOOLS, **self.skill_tools(), **{
+            f"{server.name}__{name}": {
+                "description": tool.get("description", ""), "parameters": tool.get("inputSchema", {"type": "object"}),
+                "needs_approval": name not in server.settings.get("trusted", []),
+                "run": lambda server=server, name=name, **args: server.call(name, args),
+            } for server in self.servers.values() for name, tool in server.tools.items()}}
+
+    def skill_tools(self):
         if not self.skills:
-            return TOOLS
+            return {}
         name = {"type": "string", "enum": list(self.skills)}
-        return {**TOOLS, "load_skill": {
+        return {"load_skill": {
             "description": "Load the full instructions of a skill.",
             "parameters": {"type": "object", "properties": {"name": name}, "required": ["name"]},
             "run": self.load_skill,
@@ -146,14 +170,57 @@ class BaseAgent:
             tools = self.tools()
             if name not in tools:
                 raise ValueError(f"no tool named {name}")
-            result = str(tools[name]["run"](**args))
+            if tools[name].get("needs_approval") and not self.approve(name, args):
+                result = ("The user did not allow this call. Do not try it again. "
+                          "Tell the user what you wanted to do and why.")
+            else:
+                result = str(tools[name]["run"](**args))
         except Exception as e:  # report failures to the model so it can recover
             result = f"Error: {type(e).__name__}: {e}"
         short = " ".join(result.split())  # one line in the display; the model gets it all
         if len(short) > 100:
             short = f"{short[:100]}... ({len(result)} characters)"
-        print(dim(f"[tool {name}({args if isinstance(args, str) else json.dumps(args)}) -> {short}]"))
+        shown = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+        print(dim(printable(f"[tool {name}({shown}) -> {short}]")))
         return self.tool_message(call, result)
+
+    def approve(self, name, args):
+        """Ask the user whether an MCP call may run."""
+        if name in self.approved:
+            return True
+        print(f"\nThe model wants to use {name}:")
+        for key, value in args.items():
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            print(printable(f"  {key}: " + text.strip().replace("\n", "\n    ")))
+        if not sys.stdin.isatty():
+            print("  Not allowed: there is no terminal to ask on.")
+            return False
+        try:
+            answer = input("Allow? [y]es, [n]o, [a]lways for this tool: ").strip().lower()
+        except EOFError:
+            print()
+            return False
+        if answer in ("a", "always"):
+            self.approved.add(name)
+        return answer in ("y", "yes", "a", "always")
+
+    def connect(self, name):
+        config = mcp_tools.load_config(self.mcp_config) if self.mcp_config else {}
+        if name not in config:
+            raise ValueError(f"no MCP server named {name}; available: {', '.join(config) or 'none'}")
+        server = mcp_tools.Server(name, config[name])
+        server.connect()
+        self.servers[name] = server
+        self.used = None  # the tools' descriptions add to the prompt
+        print(f"  connected to {name}: {', '.join(server.tools) or 'no tools'}")
+
+    def disconnect(self, name):
+        if name not in self.servers:
+            raise ValueError(f"not connected to {name}")
+        del self.servers[name]
+        self.approved = {tool for tool in self.approved if not tool.startswith(name + "__")}
+        self.used = None
+        print(f"  disconnected from {name}")
 
     def find_skill(self, name):
         if name not in self.skills:
@@ -179,10 +246,13 @@ class BaseAgent:
         self.messages.append(pending)
         new = [pending]  # messages the last token count doesn't cover
         try:
-            for _ in range(MAX_TOOL_ROUNDS):
+            for calls_left in reversed(range(MAX_TOOL_ROUNDS)):
                 expected = (estimate_tokens(self.prompt()) if self.used is None
                             else self.used + estimate_tokens(new))
-                reply, self.last = self.call(self.prompt(), expected, self.tool_schemas())
+                if not calls_left:  # without tools, the model has to answer with what it has
+                    print(dim(f"[{MAX_TOOL_ROUNDS - 1} rounds of tools used, asking for an answer]"))
+                reply, self.last = self.call(self.prompt(), expected,
+                                             self.tool_schemas() if calls_left else None)
                 self.messages.append(reply)
                 self.used = self.last["used"]
                 if self.last["finish"] == "length":
@@ -191,7 +261,6 @@ class BaseAgent:
                     return
                 new = [self.run_tool(call) for call in reply["tool_calls"]]
                 self.messages += new
-            print(dim(f"[stopped after {MAX_TOOL_ROUNDS} model calls]"))
         except BaseException:  # includes Ctrl-C: undo the unfinished turn
             del self.messages[start:]
             self.used, self.loaded = used, loaded
@@ -253,6 +322,24 @@ class BaseAgent:
             print(f"  skipped {problem}")
         if not self.skills and not self.skill_problems:
             print("  no skills found")
+
+    def mcp(self, arg):
+        action, _, name = arg.partition(" ")
+        if action in ("connect", "disconnect") and name.strip():
+            (self.connect if action == "connect" else self.disconnect)(name.strip())
+            return
+        if arg:
+            raise ValueError("usage: /mcp, /mcp connect NAME or /mcp disconnect NAME")
+        config = mcp_tools.load_config(self.mcp_config) if self.mcp_config else {}
+        for name in config:
+            server = self.servers.get(name)
+            print(f"  {name}: {'connected' if server else 'not connected'}, {config[name]['url']}")
+            for tool in server.tools if server else ():
+                allowed = (tool in server.settings.get("trusted", [])
+                           or f"{name}__{tool}" in self.approved)
+                print(f"    {tool} ({'runs without asking' if allowed else 'asks first'})")
+        if not config:
+            print("  no MCP servers configured")
 
     def use_skill(self, arg):
         name, _, question = arg.partition(" ")
@@ -327,6 +414,8 @@ class BaseAgent:
             self.show_skills()
         elif name == "/skill":
             self.use_skill(arg)
+        elif name == "/mcp":
+            self.mcp(arg)
         elif name == "/stats":
             self.stats()
         elif name == "/compact":
@@ -351,17 +440,27 @@ def main(agent_class, description):
     p.add_argument("--host", default="http://127.0.0.1:11434")
     p.add_argument("--system", help="system prompt")
     p.add_argument("--skills", metavar="DIR", default=str(SKILLS_DIR), help="folder of skills")
+    p.add_argument("--mcp", metavar="NAME", action="append", default=[],
+                   help="connect to an MCP server at startup; may be repeated")
+    p.add_argument("--mcp-config", metavar="FILE", default=str(MCP_CONFIG), help="list of MCP servers")
     p.add_argument("query", nargs="?", help="ask one question and exit")
     a = p.parse_args()
     if a.skills != str(SKILLS_DIR) and not Path(a.skills).is_dir():
         p.error(f"no such folder: {a.skills}")
-    agent = agent_class(a.model, a.host, a.skills)
+    if a.mcp_config != str(MCP_CONFIG) and not Path(a.mcp_config).is_file():
+        p.error(f"no such file: {a.mcp_config}")
+    agent = agent_class(a.model, a.host, a.skills, a.mcp_config)
     if a.system:
         agent.system = a.system
     if not a.query:
         print(f"{agent.model} | {len(agent.skills)} skill(s) | /help for commands, Ctrl-D to exit")
         for problem in agent.skill_problems:
             print(f"Skipped skill {problem}")
+    for name in a.mcp:
+        try:
+            agent.connect(name)
+        except (ValueError, RuntimeError) as e:
+            p.exit(1, f"Error: {e}\n")
     while True:
         try:
             line = a.query or input("\n> ").strip()

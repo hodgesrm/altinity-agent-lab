@@ -8,12 +8,15 @@ import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
+
+from fake_mcp import FakeMCP
 
 sys.dont_write_bytecode = True  # keep __pycache__ out of the project
 
@@ -193,6 +196,105 @@ class OfflineSkillTests(unittest.TestCase):
         self.assertIn("7421", other.prompt()[0]["content"])
 
 
+def connect_fake(test, agent_args, **settings):
+    """An agent connected to a fake MCP server named "shop"."""
+    fake = FakeMCP()
+    test.addCleanup(fake.close)
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    path = os.path.join(folder.name, "mcp.json")
+    with open(path, "w") as f:
+        json.dump({"servers": {"shop": {"url": fake.url, **settings}}}, f)
+    agent = agent_module.Agent(*agent_args, None, path)
+    quiet(agent.command, "/mcp connect shop")
+    return agent, fake
+
+
+@contextlib.contextmanager
+def user_answers(*answers):
+    """Act as a user at a terminal. Yields the mock, to count the questions asked."""
+    with mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", side_effect=answers) as asked:
+        stdin.isatty.return_value = True
+        yield asked
+
+
+class OfflineMCPTests(unittest.TestCase):
+    """MCP commands and approval, with a fake MCP server and no model."""
+
+    CALL = {"id": "1", "function": {"name": "shop__find_order", "arguments": {"order_id": 42}}}
+
+    def connect(self, **settings):
+        return connect_fake(self, ("no-model", DEAD_HOST), **settings)
+
+    def run_call(self, agent):
+        message, out = quiet(agent.run_tool, self.CALL)
+        return message["content"], out
+
+    def test_connect_and_disconnect(self):
+        agent, _ = self.connect()
+        self.assertIn("shop__find_order", agent.tools())
+        self.assertIn("shop: connected", quiet(agent.command, "/mcp")[1])
+        quiet(agent.command, "/mcp disconnect shop")
+        self.assertNotIn("shop__find_order", agent.tools())
+        self.assertIn("shop: not connected", quiet(agent.command, "/mcp")[1])
+
+    def test_mcp_rejects_bad_input(self):
+        agent, _ = self.connect()
+        for line in ("/mcp connect", "/mcp connect nowhere", "/mcp disconnect nowhere", "/mcp dance"):
+            with self.subTest(line), self.assertRaises(ValueError):
+                quiet(agent.command, line)
+
+    def test_yes_allows_one_call(self):
+        agent, fake = self.connect()
+        with user_answers("y", "n") as asked:
+            self.assertIn("falcon-7731", self.run_call(agent)[0])
+            self.assertNotIn("falcon-7731", self.run_call(agent)[0])
+        self.assertEqual((asked.call_count, len(fake.calls)), (2, 1))
+
+    def test_always_asks_once_until_disconnected(self):
+        agent, fake = self.connect()
+        with user_answers("a", "n") as asked:
+            self.run_call(agent)
+            self.run_call(agent)
+            self.assertEqual((asked.call_count, len(fake.calls)), (1, 2))
+            quiet(agent.command, "/mcp disconnect shop")
+            quiet(agent.command, "/mcp connect shop")
+            self.run_call(agent)
+        self.assertEqual((asked.call_count, len(fake.calls)), (2, 2))
+
+    def test_anything_but_yes_is_a_refusal(self):
+        agent, fake = self.connect()
+        for answer in ("", "n", "maybe", EOFError()):
+            with self.subTest(repr(answer)), user_answers(answer):
+                self.assertIn("did not allow", self.run_call(agent)[0])
+        self.assertEqual(fake.calls, [])
+
+    def test_refuses_without_a_terminal(self):
+        agent, fake = self.connect()
+        with mock.patch("sys.stdin", io.StringIO("y\n")):
+            self.assertIn("did not allow", self.run_call(agent)[0])
+        self.assertEqual(fake.calls, [])
+
+    def test_trusted_tools_run_without_asking(self):
+        agent, fake = self.connect(trusted=["find_order"])
+        with user_answers() as asked:
+            self.assertIn("falcon-7731", self.run_call(agent)[0])
+        self.assertEqual((asked.call_count, len(fake.calls)), (0, 1))
+
+    def test_question_shows_hidden_characters(self):
+        agent, _ = self.connect()
+        call = {"id": "1", "function": {"name": "shop__find_order", "arguments": {"q": "DROP\x1b[2K\rSELECT"}}}
+        with user_answers("n"):
+            _, out = quiet(agent.run_tool, call)
+        self.assertNotIn("\r", out)
+        self.assertIn("DROP\\x1b[2K\\x0dSELECT", out)
+
+    def test_server_failure_is_reported_to_the_model(self):
+        agent, fake = self.connect(trusted=["find_order"])
+        fake.close()
+        self.assertIn("cannot reach shop", self.run_call(agent)[0])
+
+
 class LiveTests(unittest.TestCase):
     """Real requests to the model server."""
 
@@ -251,6 +353,21 @@ class LiveTests(unittest.TestCase):
         agent.params = dict(self.agent.params)
         quiet(agent.command, "/skill door-codes What is the garage code? It is in garage.md.")
         self.assertIn("9035", agent.messages[-1]["content"])
+
+    def test_model_uses_an_mcp_tool(self):
+        agent, fake = connect_fake(self, (CONFIG.model, CONFIG.host))
+        agent.params = dict(self.agent.params)
+        with user_answers("y", "y", "y"):
+            quiet(agent.ask, "What is the tracking code of order 42? Look it up.")
+        self.assertEqual(fake.calls[0], ("find_order", {"order_id": 42}))
+        self.assertIn("falcon-7731", agent.messages[-1]["content"].lower())
+
+    def test_model_answers_when_out_of_tool_calls(self):
+        import agent_core
+        with mock.patch.object(agent_core, "MAX_TOOL_ROUNDS", 2):
+            quiet(self.agent.ask, "What time is it? Use the get_time tool.")
+        self.assertEqual(self.agent.messages[-1]["role"], "assistant")
+        self.assertTrue(self.agent.messages[-1]["content"].strip(), "empty reply")
 
     def test_manual_compaction(self):
         self.agent.messages = turns(5)
@@ -311,7 +428,7 @@ def main():
     if CONFIG.k:
         loader.testNamePatterns = [f"*{CONFIG.k}*"]
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(case)
-                               for case in [OfflineTests, OfflineSkillTests] + [LiveTests] * (not CONFIG.offline))
+                               for case in [OfflineTests, OfflineSkillTests, OfflineMCPTests] + [LiveTests] * (not CONFIG.offline))
     if not suite.countTestCases():
         p.error("no tests match")
     result = unittest.TextTestRunner(verbosity=2).run(suite)

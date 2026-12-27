@@ -1,7 +1,7 @@
 __pycache__/
 *.pyc
 .venv*/
-*.swp
+*.sw?
 
 # Private settings and logs
 .env
