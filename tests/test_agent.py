@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Basic validation for any agent implementation. See tests/README.md.
+
+    python3 tests/test_agent.py agent-openai.py
+"""
+import argparse
+import contextlib
+import copy
+import importlib.util
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True  # keep __pycache__ out of the project
+
+DEAD_HOST = "http://127.0.0.1:1"  # nothing listens here
+CONFIG = None                     # command-line arguments, set by main()
+agent_module = None               # the implementation under test, set by main()
+
+
+def load_agent(path):
+    sys.path.insert(0, os.path.dirname(path))  # so the agent can import its shared modules
+    spec = importlib.util.spec_from_file_location("agent_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def quiet(func, *args):
+    """Call func, returning (result, what it printed)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result = func(*args)
+    return result, out.getvalue()
+
+
+def turns(count, filler=""):
+    """A made-up conversation whose first turn holds a fact worth remembering."""
+    messages = [{"role": "user", "content": "My project is called Bluebird. " + filler},
+                {"role": "assistant", "content": "Noted: your project is called Bluebird."}]
+    for i in range(1, count):
+        messages += [{"role": "user", "content": f"Question {i}. {filler}"},
+                     {"role": "assistant", "content": f"Answer {i}."}]
+    return messages
+
+
+def make_skill(folder, name, description, body, **files):
+    """Write a skill folder. Extra files are given as name="text" and saved as name.md."""
+    path = os.path.join(folder, name)
+    os.makedirs(path)
+    files["SKILL"] = f"---\nname: {name}\ndescription: {description}\n---\n{body}\n"
+    for stem, text in files.items():
+        with open(os.path.join(path, stem + ".md"), "w") as f:
+            f.write(text)
+
+
+def make_door_skill(test):
+    """A folder with one skill holding a fact no model could guess."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    make_skill(folder.name, "door-codes", "Door codes for the office. Use for any question about doors.",
+               "The front door code is 7421.", garage="The garage code is 9035.")
+    return folder.name
+
+
+class OfflineTests(unittest.TestCase):
+    """Commands and state. These never contact a model."""
+
+    def setUp(self):
+        self.agent = agent_module.Agent("no-model", DEAD_HOST)
+
+    def test_set_changes_parameters(self):
+        for line, name, value in [("/set temperature 0.2", "temperature", 0.2),
+                                  ("/set num_ctx 8192", "num_ctx", 8192),
+                                  ("/set think true", "think", True)]:
+            with self.subTest(line):
+                quiet(self.agent.command, line)
+                self.assertEqual(self.agent.params[name], value)
+
+    def test_set_name_shows_current_value(self):
+        quiet(self.agent.command, "/set num_ctx 8192")
+        before = dict(self.agent.params)
+        _, out = quiet(self.agent.command, "/set num_ctx")
+        self.assertIn("num_ctx", out)
+        self.assertIn("8192", out)
+        _, out = quiet(self.agent.command, "/set top_p")  # never set, so no value to show
+        self.assertIn("default", out)
+        self.assertEqual(self.agent.params, before, "showing a value must not change it")
+
+    def test_set_rejects_bad_input(self):
+        before = dict(self.agent.params)
+        for line in ("/set temperature warm", "/set no_such_parameter 1", "/set no_such_parameter", "/set think maybe"):
+            with self.subTest(line), self.assertRaises(ValueError):
+                quiet(self.agent.command, line)
+        self.assertEqual(self.agent.params, before)
+
+    def test_system_and_history(self):
+        quiet(self.agent.command, "/system You are a pirate.")
+        self.assertEqual(self.agent.system, "You are a pirate.")
+        _, out = quiet(self.agent.command, "/history")
+        self.assertIn("You are a pirate.", out)
+
+    def test_clear_keeps_settings(self):
+        quiet(self.agent.command, "/system Keep me.")
+        quiet(self.agent.command, "/set temperature 0.2")
+        self.agent.messages, self.agent.summary = turns(2), "old notes"
+        quiet(self.agent.command, "/clear")
+        self.assertEqual((self.agent.messages, self.agent.summary), ([], ""))
+        self.assertEqual((self.agent.system, self.agent.params["temperature"]), ("Keep me.", 0.2))
+
+    def test_save_and_load(self):
+        quiet(self.agent.command, "/system Saved prompt.")
+        quiet(self.agent.command, "/set temperature 0.2")
+        self.agent.messages, self.agent.summary = turns(2), "saved notes"
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "session.json")
+            quiet(self.agent.command, "/save " + path)
+            other = agent_module.Agent("other-model", DEAD_HOST)
+            quiet(other.command, "/load " + path)
+        for name in ("model", "system", "params", "messages", "summary"):
+            self.assertEqual(getattr(other, name), getattr(self.agent, name), name)
+
+    def test_failed_load_changes_nothing(self):
+        self.agent.messages = turns(1)
+        with self.assertRaises(OSError):
+            quiet(self.agent.command, "/load /no/such/file.json")
+        self.assertEqual(self.agent.messages, turns(1))
+
+    def test_compact_needs_two_turns(self):
+        self.agent.messages = turns(1)
+        quiet(self.agent.command, "/compact")
+        self.assertEqual((self.agent.messages, self.agent.summary), (turns(1), ""))
+
+    def test_unreachable_server_leaves_history_unchanged(self):
+        self.agent.messages = turns(1)
+        with self.assertRaises(OSError):
+            quiet(self.agent.ask, "hello")
+        self.assertEqual(self.agent.messages, turns(1))
+
+    def test_only_quit_ends_the_session(self):
+        for line, expected in (("/quit", False), ("/stats", True), ("/help", True)):
+            with self.subTest(line):
+                self.assertIs(quiet(self.agent.command, line)[0], expected)
+
+
+class OfflineSkillTests(unittest.TestCase):
+    """Skill commands and state. These never contact a model."""
+
+    def setUp(self):
+        self.agent = agent_module.Agent("no-model", DEAD_HOST, make_door_skill(self))
+
+    def system_text(self):
+        return self.agent.prompt()[0]["content"]
+
+    def test_only_the_description_is_in_the_prompt_until_loaded(self):
+        self.assertIn("Door codes for the office", self.system_text())
+        self.assertNotIn("7421", self.system_text())
+        quiet(self.agent.command, "/skill door-codes")
+        self.assertIn("7421", self.system_text())
+
+    def test_no_skills_leaves_the_prompt_alone(self):
+        agent = agent_module.Agent("no-model", DEAD_HOST)
+        self.assertEqual(agent.prompt()[0]["content"], agent.system)
+
+    def test_skills_lists_skills_and_marks_loaded_ones(self):
+        self.assertNotIn("[loaded]", quiet(self.agent.command, "/skills")[1])
+        quiet(self.agent.command, "/skill door-codes")
+        _, out = quiet(self.agent.command, "/skills")
+        self.assertIn("door-codes [loaded]", out)
+
+    def test_skill_rejects_bad_input(self):
+        for line in ("/skill", "/skill no-such-skill"):
+            with self.subTest(line), self.assertRaises(ValueError):
+                quiet(self.agent.command, line)
+        self.assertEqual(self.agent.loaded, {})
+
+    def test_clear_unloads_skills(self):
+        quiet(self.agent.command, "/skill door-codes")
+        quiet(self.agent.command, "/clear")
+        self.assertNotIn("7421", self.system_text())
+
+    def test_save_and_load_keeps_loaded_skills(self):
+        quiet(self.agent.command, "/skill door-codes")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "session.json")
+            quiet(self.agent.command, "/save " + path)
+            other = agent_module.Agent("no-model", DEAD_HOST)
+            quiet(other.command, "/load " + path)
+        self.assertIn("7421", other.prompt()[0]["content"])
+
+
+class LiveTests(unittest.TestCase):
+    """Real requests to the model server."""
+
+    def setUp(self):
+        self.agent = agent_module.Agent(CONFIG.model, CONFIG.host)
+        # The same num_ctx throughout, so Ollama doesn't reload the model between tests.
+        for setting in ("temperature 0", "seed 1", "num_ctx 2048", "num_predict 120"):
+            quiet(self.agent.command, "/set " + setting)
+
+    def test_reply_is_printed_and_recorded(self):
+        _, out = quiet(self.agent.ask, "Say hello.")
+        self.assertEqual([m["role"] for m in self.agent.messages], ["user", "assistant"])
+        reply = self.agent.messages[-1]["content"]
+        self.assertTrue(reply.strip(), "empty reply")
+        self.assertIn(reply, out)
+        self.assertGreater(self.agent.context_used(), 0)
+
+    def test_system_prompt_is_used(self):
+        quiet(self.agent.command, "/system Whatever the user says, reply with only the word BANANA.")
+        quiet(self.agent.ask, "Hi, how are you?")
+        self.assertIn("banana", self.agent.messages[-1]["content"].lower())
+
+    def test_remembers_earlier_turns(self):
+        self.agent.messages = turns(1)
+        quiet(self.agent.ask, "What is my project called?")
+        self.assertIn("bluebird", self.agent.messages[-1]["content"].lower())
+
+    def test_num_predict_limits_the_reply(self):
+        quiet(self.agent.command, "/set num_predict 5")
+        quiet(self.agent.ask, "Write a long story about a river.")
+        self.assertLess(len(self.agent.messages[-1]["content"]), 80)
+
+    def test_tool_call(self):
+        tool = {**agent_module.TOOLS["get_time"], "run": lambda: "Saturday 2001-02-03 04:05:06"}
+        with mock.patch.dict(agent_module.TOOLS, {"get_time": tool}):
+            quiet(self.agent.ask, "What year is it? Use the get_time tool.")
+        results = [m["content"] for m in self.agent.messages if m["role"] == "tool"]
+        self.assertIn("Saturday 2001-02-03 04:05:06", results, "the tool was not called")
+        self.assertEqual(self.agent.messages[-1]["role"], "assistant")
+        self.assertIn("2001", self.agent.messages[-1]["content"])
+
+    def test_model_loads_a_skill_and_compaction_keeps_it(self):
+        agent = agent_module.Agent(CONFIG.model, CONFIG.host, make_door_skill(self))
+        agent.params = dict(self.agent.params)
+        quiet(agent.ask, "What is the front door code?")
+        self.assertIn("door-codes", agent.loaded, "the model did not load the skill")
+        self.assertIn("7421", agent.messages[-1]["content"])
+        self.assertNotIn("7421", agent.prompt()[0]["content"], "in the history, so not repeated")
+        agent.messages += turns(3)
+        quiet(agent.command, "/compact")
+        self.assertFalse([m for m in agent.messages if m["role"] == "tool"])
+        self.assertIn("The front door code is 7421.", agent.prompt()[0]["content"])
+
+    def test_skill_command_with_a_question(self):
+        agent = agent_module.Agent(CONFIG.model, CONFIG.host, make_door_skill(self))
+        agent.params = dict(self.agent.params)
+        quiet(agent.command, "/skill door-codes What is the garage code? It is in garage.md.")
+        self.assertIn("9035", agent.messages[-1]["content"])
+
+    def test_manual_compaction(self):
+        self.agent.messages = turns(5)
+        recent, system = copy.deepcopy(self.agent.messages[-4:]), self.agent.system
+        quiet(self.agent.command, "/compact")
+        self.assertIn("bluebird", self.agent.summary.lower())
+        self.assertEqual(self.agent.messages, recent, "the last two turns should be kept as is")
+        self.assertEqual(self.agent.system, system)
+        self.assertIn(self.agent.summary, self.agent.prompt()[0]["content"])
+
+    def test_automatic_compaction(self):
+        self.agent.messages = turns(6, filler="The quick brown fox jumps over the lazy dog. " * 25)
+        before = self.agent.context_used()
+        quiet(self.agent.ask, "Say OK.")
+        self.assertTrue(self.agent.summary, "history was not compacted")
+        self.assertLess(self.agent.context_used(), before)
+        self.assertTrue(self.agent.messages[-1]["content"].strip(), "empty reply")
+
+    def test_oversized_message_is_refused(self):
+        with self.assertRaises((OSError, RuntimeError)) as caught:
+            quiet(self.agent.ask, "word " * 6000)
+        if hasattr(caught.exception, "close"):
+            caught.exception.close()
+        self.assertEqual(self.agent.messages, [])
+
+    def run_cli(self, *args, **kwargs):
+        return subprocess.run(
+            [sys.executable, CONFIG.agent, "--model", CONFIG.model, "--host", CONFIG.host, *args],
+            capture_output=True, text=True, timeout=120, **kwargs)
+
+    def test_command_line_one_question(self):
+        done = self.run_cli("--system", "Reply with only the word BANANA.", "Hello")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertIn("banana", done.stdout.lower())
+
+    def test_command_line_interactive(self):
+        done = self.run_cli(input="/system Reply with only the word BANANA.\nHello\n/quit\n")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        # Once when /system echoes the prompt, once in the reply.
+        self.assertGreaterEqual(done.stdout.lower().count("banana"), 2)
+
+
+def main():
+    global CONFIG, agent_module
+    p = argparse.ArgumentParser(description="Validate an agent implementation.")
+    p.add_argument("agent", help="the agent's Python file, e.g. agent-openai.py")
+    p.add_argument("--model", default="qwen3.5:4b")
+    p.add_argument("--host", default="http://127.0.0.1:11434")
+    p.add_argument("--offline", action="store_true", help="skip tests that need the model")
+    p.add_argument("-k", metavar="TEXT", help="run only tests whose name contains TEXT")
+    CONFIG = p.parse_args()
+    CONFIG.agent = os.path.abspath(CONFIG.agent)
+    if not os.path.isfile(CONFIG.agent):
+        p.error(f"no such file: {CONFIG.agent}")
+    agent_module = load_agent(CONFIG.agent)
+
+    loader = unittest.TestLoader()
+    if CONFIG.k:
+        loader.testNamePatterns = [f"*{CONFIG.k}*"]
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(case)
+                               for case in [OfflineTests, OfflineSkillTests] + [LiveTests] * (not CONFIG.offline))
+    if not suite.countTestCases():
+        p.error("no tests match")
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(not result.wasSuccessful())
+
+
+if __name__ == "__main__":
+    main()
