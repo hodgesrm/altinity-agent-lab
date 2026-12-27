@@ -1,12 +1,11 @@
 # The agent
 
-A small command-line agent with no packages to install. There are two versions with the same commands:
+A small command-line agent with no packages to install. It talks to Ollama directly over HTTP, so you can see exactly what is sent.
 
 | File | Contents |
 |---|---|
-| `agent-ollama.py` | Agent using Ollama's own API (`/api/chat`) |
-| `agent-openai.py` | Agent using the OpenAI-compatible API (`/v1/chat/completions`) |
-| `agent_core.py` | What both share: tools, approval, history, compaction, commands |
+| `agent.py` | The agent: sends requests to Ollama's `/api/chat` and reads the replies |
+| `agent_core.py` | Everything else: tools, approval, history, compaction, commands |
 | `skills.py` | Finds and reads skills |
 | `skills/` | The skills themselves |
 | `mcp_tools.py` | Connects to MCP servers and calls their tools |
@@ -17,18 +16,12 @@ It needs Python 3 and a running Ollama; see [../ollama](../ollama/README.md). Ru
 ## Run
 
 ```bash
-python3 agent-ollama.py                              # interactive
-python3 agent-ollama.py "What time is it?"           # one question, then exit
-python3 agent-ollama.py --system "You are a pirate." # custom system prompt
+python3 agent.py                             # interactive
+python3 agent.py "What time is it?"          # one question, then exit
+python3 agent.py --system "You are a pirate." # custom system prompt
 ```
 
-`agent-openai.py` takes the same options. Use `--model` to choose another model, `--host` for another server address, `--skills` for another folder of skills, and `--mcp NAME` to connect to an MCP server.
-
-### Differences between the versions
-
-- **Context size:** `agent-ollama.py` asks Ollama for the size set by `num_ctx`. The OpenAI-compatible API has no such setting, so `agent-openai.py` enforces `num_ctx` itself, using an estimate.
-- **`top_k`, `min_p`, `repeat_penalty`:** these are not in the OpenAI API, and `agent-openai.py` warns that Ollama ignores them there.
-- **Saved sessions:** the file formats differ, so load a session with the version that saved it.
+Use `--model` to choose another model, `--host` for another server address, `--skills` for another folder of skills, and `--mcp NAME` to connect to an MCP server.
 
 ## Commands
 
@@ -65,7 +58,7 @@ Instructions for the model go here.
 Only the name and description are in the system prompt at first. When a request matches, the model calls `load_skill` to get the instructions, and `read_skill_file` for any other files. To choose a skill yourself, use `/skill`. Try the example:
 
 ```bash
-python3 agent-ollama.py "Write this up: checkout was down for all customers for 40 minutes after a bad deploy."
+python3 agent.py "Write this up: checkout was down for all customers for 40 minutes after a bad deploy."
 ```
 
 - Names use lowercase letters, digits and hyphens. Skills with errors are skipped, with a message at startup.
@@ -78,7 +71,7 @@ python3 agent-ollama.py "Write this up: checkout was down for all customers for 
 MCP servers give the agent tools for other systems. `mcp.json` lists two: `clickhouse`, the local one from [../clickhouse](../clickhouse/README.md), and `altinity`, for an Altinity.Cloud cluster. Connect with `/mcp connect clickhouse`, or at startup:
 
 ```bash
-python3 agent-ollama.py --mcp clickhouse
+python3 agent.py --mcp clickhouse
 ```
 
 Before each call, the agent shows what the model wants to run and asks you. Answer `y` for yes, `n` for no, or `a` to stop asking about that tool until you quit or disconnect. If there is no terminal to ask on, such as in a script, calls are refused.
@@ -110,7 +103,7 @@ When the next prompt would pass 75% of the context window (`num_ctx`, 32768 toke
 
 To see automatic compaction after only a few turns, use `/set num_ctx 4096`.
 
-A single message too big for the context window gives an error. Raise the limit with `/set num_ctx 65536`. With `agent-openai.py`, going above 32768 also requires `OLLAMA_CONTEXT_LENGTH` to be raised in the Ollama service.
+A single message too big for the context window gives an error. Raise the limit with `/set num_ctx 65536`.
 
 ## Add a tool
 
@@ -119,8 +112,7 @@ Add an entry to `TOOLS` in `agent_core.py`, using `get_time` as the pattern: a d
 ## Test
 
 ```bash
-python3 tests/test_agent.py agent-ollama.py
-python3 tests/test_agent.py agent-openai.py
+python3 tests/test_agent.py agent.py
 python3 tests/test_skills.py
 python3 tests/test_mcp.py
 ```

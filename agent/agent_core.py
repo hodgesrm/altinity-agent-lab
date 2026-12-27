@@ -1,6 +1,5 @@
-"""Everything the agents share: tools, skills, MCP, history, compaction and commands.
-
-An agent file subclasses BaseAgent, implements call(), and passes the class to main().
+"""Everything except talking to the model: tools, skills, MCP, history, compaction
+and commands. agent.py subclasses BaseAgent and implements call().
 """
 import argparse
 import json
@@ -67,14 +66,11 @@ def printable(text):
 
 
 def estimate_tokens(messages):
-    """Rough guess (4 chars per token), used only until the server gives a real count."""
+    """Rough guess (4 chars per token), used only until Ollama gives a real count."""
     return sum(len(json.dumps(m, ensure_ascii=False)) for m in messages) // 4
 
 
 class BaseAgent:
-    default_label = "model default"  # shown by /set for parameters never set
-    ignored_params = {}              # parameter name -> warning shown when it is set
-
     def __init__(self, model, host, skills_dir=None, mcp_config=None):
         self.model, self.host = model, host.rstrip("/")
         self.system = "You are a helpful assistant. Be concise."
@@ -85,20 +81,16 @@ class BaseAgent:
         self.approved = set()  # MCP tools the user has allowed for this session
         self.clear()
 
-    # --- For each agent file to provide ---
+    # --- For the agent file to provide ---
 
-    def call(self, messages, expected, tools=None, show=True, **overrides):
+    def call(self, messages, tools=None, show=True, **overrides):
         """Send one request, printing the reply as it streams if `show` is set.
 
-        `expected` is the approximate prompt size in tokens; `overrides` replace
-        entries in self.params. Returns the assistant message and a dict of stats:
+        `overrides` replace entries in self.params. Returns the assistant message and a dict of stats:
         finish (reason), generated (tokens), used (prompt + generated tokens, or
         None if unknown), speed (tokens/s) and seconds.
         """
         raise NotImplementedError
-
-    def tool_message(self, call, result):
-        return {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}
 
     # --- State ---
 
@@ -165,8 +157,6 @@ class BaseAgent:
         """Run one tool call from the model and return the message to send back."""
         name, args = call["function"]["name"], call["function"].get("arguments") or {}
         try:
-            if isinstance(args, str):  # the OpenAI format sends arguments as a JSON string
-                args = json.loads(args)
             tools = self.tools()
             if name not in tools:
                 raise ValueError(f"no tool named {name}")
@@ -180,9 +170,8 @@ class BaseAgent:
         short = " ".join(result.split())  # one line in the display; the model gets it all
         if len(short) > 100:
             short = f"{short[:100]}... ({len(result)} characters)"
-        shown = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
-        print(dim(printable(f"[tool {name}({shown}) -> {short}]")))
-        return self.tool_message(call, result)
+        print(dim(printable(f"[tool {name}({json.dumps(args, ensure_ascii=False)}) -> {short}]")))
+        return {"role": "tool", "tool_call_id": call.get("id", ""), "tool_name": name, "content": result}
 
     def approve(self, name, args):
         """Ask the user whether an MCP call may run."""
@@ -244,14 +233,11 @@ class BaseAgent:
             self.compact()
         start, used, loaded = len(self.messages), self.used, dict(self.loaded)
         self.messages.append(pending)
-        new = [pending]  # messages the last token count doesn't cover
         try:
             for calls_left in reversed(range(MAX_TOOL_ROUNDS)):
-                expected = (estimate_tokens(self.prompt()) if self.used is None
-                            else self.used + estimate_tokens(new))
                 if not calls_left:  # without tools, the model has to answer with what it has
                     print(dim(f"[{MAX_TOOL_ROUNDS - 1} rounds of tools used, asking for an answer]"))
-                reply, self.last = self.call(self.prompt(), expected,
+                reply, self.last = self.call(self.prompt(),
                                              self.tool_schemas() if calls_left else None)
                 self.messages.append(reply)
                 self.used = self.last["used"]
@@ -259,8 +245,7 @@ class BaseAgent:
                     print(dim("[reply cut off: raise num_predict or num_ctx]"))
                 if not reply.get("tool_calls"):
                     return
-                new = [self.run_tool(call) for call in reply["tool_calls"]]
-                self.messages += new
+                self.messages += [self.run_tool(call) for call in reply["tool_calls"]]
         except BaseException:  # includes Ctrl-C: undo the unfinished turn
             del self.messages[start:]
             self.used, self.loaded = used, loaded
@@ -289,9 +274,8 @@ class BaseAgent:
                 "<transcript>\n" + "\n\n".join(lines) + "\n</transcript>\n\nWrite the notes."}]
         before = self.context_used()
         # Normally num_ctx is big enough; grow it if the user has lowered it since.
-        expected = estimate_tokens(request)
-        num_ctx = max(self.params["num_ctx"], expected + 1024)
-        reply, _ = self.call(request, expected, show=False, think=False, temperature=0.2,
+        num_ctx = max(self.params["num_ctx"], estimate_tokens(request) + 1024)
+        reply, _ = self.call(request, show=False, think=False, temperature=0.2,
                              num_predict=400, num_ctx=num_ctx)
         if not reply["content"].strip():
             raise RuntimeError("the model returned an empty summary; history left unchanged")
@@ -357,14 +341,14 @@ class BaseAgent:
     def set_param(self, arg):
         if not arg:
             for name in PARAM_TYPES:
-                print(f"  {name:17}{self.params.get(name, f'({self.default_label})')}")
+                print(f"  {name:17}{self.params.get(name, '(model default)')}")
             return
         name, _, raw = arg.partition(" ")
         kind = PARAM_TYPES.get(name)
         if not kind:
             raise ValueError("usage: /set [name [value]]; names: " + ", ".join(PARAM_TYPES))
         if not raw.strip():
-            print(f"  {name} = {self.params.get(name, f'({self.default_label})')}")
+            print(f"  {name} = {self.params.get(name, '(model default)')}")
             return
         raw = raw.strip()
         if kind is bool:
@@ -377,8 +361,6 @@ class BaseAgent:
             raise ValueError("num_ctx must be at least 1024")
         self.params[name] = value
         print(f"  {name} = {value}")
-        if name in self.ignored_params:
-            print(dim(f"  [{self.ignored_params[name]}]"))
 
     def save(self, path):
         with open(path, "w") as f:
@@ -475,9 +457,9 @@ def main(agent_class, description):
         except KeyboardInterrupt:
             print("\n[interrupted; Ctrl-D to exit]")
         except urllib.error.HTTPError as e:
-            print(f"Server error {e.code}: {e.read().decode(errors='replace')}")
+            print(f"Ollama error {e.code}: {e.read().decode(errors='replace')}")
         except urllib.error.URLError as e:
-            print(f"Cannot reach the server at {agent.host}: {e.reason}")
+            print(f"Cannot reach Ollama at {agent.host}: {e.reason}")
         except (OSError, ValueError, KeyError, RuntimeError) as e:
             print(f"Error: {e}")
         if a.query:

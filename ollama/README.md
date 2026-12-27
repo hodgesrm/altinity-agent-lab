@@ -56,13 +56,6 @@ After a query, `ollama ps` should show `100% GPU`.
 
 ## Setting Ollama Context size
 
-`agent-ollama.py` asks for the context size it needs. `agent-openai.py`
-can't, so it uses Ollama's default, which was 32,768 tokens on this
-hardware. To raise it, add this to the service in the same way, then
-restart:
-
-```ini
-Environment="OLLAMA_CONTEXT_LENGTH=65536"
-```
+The agent asks Ollama for the context size it needs, 32,768 tokens by default. To change it, use `/set num_ctx` in the agent; Ollama itself needs no setting.
 
 A larger context uses more memory: `qwen3.5:4b` takes 4.2 GB at 32,768 tokens and 5.7 GB at 65,536.

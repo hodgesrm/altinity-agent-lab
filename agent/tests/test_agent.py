@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Basic validation for any agent implementation. See tests/README.md.
 
-    python3 tests/test_agent.py agent-openai.py
+    python3 tests/test_agent.py agent.py
 """
 import argparse
 import contextlib
@@ -413,7 +413,7 @@ class LiveTests(unittest.TestCase):
 def main():
     global CONFIG, agent_module
     p = argparse.ArgumentParser(description="Validate an agent implementation.")
-    p.add_argument("agent", help="the agent's Python file, e.g. agent-openai.py")
+    p.add_argument("agent", help="the agent's Python file, e.g. agent.py")
     p.add_argument("--model", default="qwen3.5:4b")
     p.add_argument("--host", default="http://127.0.0.1:11434")
     p.add_argument("--offline", action="store_true", help="skip tests that need the model")

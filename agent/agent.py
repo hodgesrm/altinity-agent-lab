@@ -7,8 +7,8 @@ from agent_core import TOOLS, BaseAgent, dim, main  # noqa: F401  (tests use TOO
 
 
 class Agent(BaseAgent):
-    def call(self, messages, expected, tools=None, show=True, **overrides):
-        """One streamed request. Ollama enforces num_ctx, so `expected` isn't needed."""
+    def call(self, messages, tools=None, show=True, **overrides):
+        """One streamed request."""
         options = {**self.params, **overrides}
         think = options.pop("think")
         body = {"model": self.model, "messages": messages, "options": options,
@@ -49,9 +49,6 @@ class Agent(BaseAgent):
             "used": stats.get("prompt_eval_count", 0) + generated,
             "speed": generated / (ns / 1e9) if ns else 0,
             "seconds": stats.get("total_duration", 0) / 1e9}
-
-    def tool_message(self, call, result):
-        return {**super().tool_message(call, result), "tool_name": call["function"]["name"]}
 
 
 if __name__ == "__main__":

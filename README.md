@@ -30,7 +30,7 @@ With [Ollama set up](ollama/README.md):
 ```bash
 ollama pull qwen3.5:4b
 cd agent
-python3 agent-ollama.py
+python3 agent.py
 ```
 
 Type a question, or `/help` for commands.
@@ -38,7 +38,7 @@ Type a question, or `/help` for commands.
 To let the agent query ClickHouse, [start it](clickhouse/README.md) first, then:
 
 ```bash
-python3 agent-ollama.py --mcp clickhouse "Something went wrong in our online shop on 5 December 2026. Use ClickHouse to find out what happened and why, then write an incident report."
+python3 agent.py --mcp clickhouse "Something went wrong in our online shop on 5 December 2026. Use ClickHouse to find out what happened and why, then write an incident report."
 ```
 
 ## Test
@@ -47,7 +47,7 @@ python3 agent-ollama.py --mcp clickhouse "Something went wrong in our online sho
 cd agent
 python3 tests/test_skills.py
 python3 tests/test_mcp.py
-python3 tests/test_agent.py agent-ollama.py
+python3 tests/test_agent.py agent.py
 ```
 
 See [agent/tests](agent/tests/README.md) for details.

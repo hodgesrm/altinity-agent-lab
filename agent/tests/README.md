@@ -7,8 +7,7 @@ A basic check that an agent implementation works. The same tests run against any
 From the `agent` directory, give the agent's file:
 
 ```bash
-python3 tests/test_agent.py agent-openai.py
-python3 tests/test_agent.py agent-ollama.py
+python3 tests/test_agent.py agent.py
 ```
 
 Two more files test the shared parts: how skill files are read, and the MCP client, using the small server in `fake_mcp.py`. They need no model, agent or ClickHouse:
@@ -27,8 +26,6 @@ The exit code is 0 if everything passes. A full run takes about 40 seconds on a 
 | `--model NAME` | Test with another model |
 | `--host URL` | Use another server address |
 
-Run one agent at a time: they load the model with different context sizes, so running both at once makes Ollama keep reloading it.
-
 ## What is tested
 
 - **Offline:** skill commands, MCP commands and approval, `/set`, `/system`, `/history`, `/clear`, `/save`, `/load` and `/quit`, bad input, and an unreachable server.
@@ -38,7 +35,7 @@ Live tests depend on what the model says. They use temperature 0 and simple ques
 
 ## What an agent must provide
 
-The easiest way is to subclass `BaseAgent` from `agent_core.py` and write `call()`, as `agent-ollama.py` does. That provides everything below.
+The easiest way is to subclass `BaseAgent` from `agent_core.py` and write `call()`, as `agent.py` does. That provides everything below.
 
 A Python file that can be run as a script and defines:
 
