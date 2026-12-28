@@ -1,5 +1,5 @@
 """Everything except talking to the model: tools, skills, MCP, history, compaction
-and commands. agent.py subclasses BaseAgent and implements call().
+and commands. agent.py subclasses BaseAgent and implements call() and models().
 """
 import argparse
 import json
@@ -24,8 +24,9 @@ MCP_CONFIG = Path(__file__).resolve().parent / "mcp.json"
 
 HELP = """\
   /system [text]       show or replace the system prompt
-  /set [name [value]]  show or change parameters, e.g. /set temperature 0.2
-  /model [name]        show or switch the model
+  /set [name [value]]  show or change settings, e.g. /set temperature 0.2
+                       /set verbose true shows each HTTP request and response
+  /model [name]        list the models, or switch to one
   /skills              list skills
   /skill NAME [text]   load a skill, and optionally ask something
   /mcp                 list MCP servers and their tools
@@ -51,6 +52,7 @@ PARAM_TYPES = {
     "temperature": float, "top_p": float, "top_k": int, "min_p": float,
     "repeat_penalty": float, "presence_penalty": float, "seed": int,
     "num_ctx": int, "num_predict": int, "think": bool,
+    "verbose": bool,  # for the agent itself; kept in self.verbose, not sent to the model
 }
 
 SESSION_KEYS = ("model", "system", "params", "summary", "messages", "used", "loaded")
@@ -75,6 +77,7 @@ class BaseAgent:
         self.model, self.host = model, host.rstrip("/")
         self.system = "You are a helpful assistant. Be concise."
         self.params = {"temperature": 0.7, "num_ctx": 32768, "num_predict": 1024, "think": False}
+        self.verbose = False   # log HTTP requests and responses
         self.skills, self.skill_problems = skills.discover(skills_dir) if skills_dir else ({}, [])
         self.mcp_config = mcp_config
         self.servers = {}      # connected MCP servers, by name
@@ -92,6 +95,19 @@ class BaseAgent:
         """
         raise NotImplementedError
 
+    def models(self):
+        """The models available, as dicts: name, size (bytes) and tools (can it call them?)."""
+        raise NotImplementedError
+
+    def log(self, text, data=None):
+        """With the verbose setting on, write text and optional JSON data to standard error."""
+        if self.verbose:
+            if data is not None:
+                text += "\n" + json.dumps(data, indent=2, ensure_ascii=False)
+            sys.stdout.flush()
+            text = printable(text)
+            print(dim(text) if sys.stderr.isatty() else text, file=sys.stderr, flush=True)
+
     # --- State ---
 
     def clear(self):
@@ -104,10 +120,11 @@ class BaseAgent:
     def prompt(self):
         """The full message list for the next request."""
         parts = [self.system]
-        if self.skills:
+        offered = self.offered_skills()
+        if offered:
             parts.append("Skills hold instructions for particular tasks. If a request matches one "
                          "that isn't loaded yet, call load_skill before answering.\n" +
-                         "\n".join(f"- {s.name}: {s.description}" for s in self.skills.values()))
+                         "\n".join(f"- {s.name}: {s.description}" for s in offered.values()))
         # A skill the model loaded is in the history as a tool result. If it was loaded
         # with /skill, or compaction removed that result, include it here instead.
         in_history = {m["content"] for m in self.messages if m["role"] == "tool"}
@@ -133,10 +150,17 @@ class BaseAgent:
                 "run": lambda server=server, name=name, **args: server.call(name, args),
             } for server in self.servers.values() for name, tool in server.tools.items()}}
 
+    def offered_skills(self):
+        """Skills the model may load now: those whose needed tool, if any, is connected."""
+        connected = {tool for server in self.servers.values() for tool in server.tools}
+        return {name: s for name, s in self.skills.items()
+                if not s.needs_tool or s.needs_tool in connected}
+
     def skill_tools(self):
-        if not self.skills:
+        offered = self.offered_skills()
+        if not offered:
             return {}
-        name = {"type": "string", "enum": list(self.skills)}
+        name = {"type": "string", "enum": list(offered)}
         return {"load_skill": {
             "description": "Load the full instructions of a skill.",
             "parameters": {"type": "object", "properties": {"name": name}, "required": ["name"]},
@@ -153,14 +177,21 @@ class BaseAgent:
             "name": name, "description": t["description"], "parameters": t["parameters"]}}
             for name, t in self.tools().items()]
 
-    def run_tool(self, call):
-        """Run one tool call from the model and return the message to send back."""
+    def run_tool(self, call, repeated=False):
+        """Run one tool call from the model and return the message to send back.
+
+        An MCP call that is `repeated` within a question isn't run again: small models
+        can get stuck making the same call over and over.
+        """
         name, args = call["function"]["name"], call["function"].get("arguments") or {}
         try:
             tools = self.tools()
             if name not in tools:
                 raise ValueError(f"no tool named {name}")
-            if tools[name].get("needs_approval") and not self.approve(name, args):
+            if repeated and "needs_approval" in tools[name]:  # only MCP tools have this
+                result = ("You already made this exact call, and its result is above. "
+                          "Make a different call, or answer the user now.")
+            elif tools[name].get("needs_approval") and not self.approve(name, args):
                 result = ("The user did not allow this call. Do not try it again. "
                           "Tell the user what you wanted to do and why.")
             else:
@@ -233,19 +264,26 @@ class BaseAgent:
             self.compact()
         start, used, loaded = len(self.messages), self.used, dict(self.loaded)
         self.messages.append(pending)
+        made = []  # tool calls made for this question
         try:
             for calls_left in reversed(range(MAX_TOOL_ROUNDS)):
                 if not calls_left:  # without tools, the model has to answer with what it has
                     print(dim(f"[{MAX_TOOL_ROUNDS - 1} rounds of tools used, asking for an answer]"))
                 reply, self.last = self.call(self.prompt(),
                                              self.tool_schemas() if calls_left else None)
+                if not calls_left and reply.pop("tool_calls", None) and not reply["content"].strip():
+                    raise RuntimeError("the model kept asking for tools and gave no answer; "
+                                       "try again, or ask something more specific")
                 self.messages.append(reply)
                 self.used = self.last["used"]
                 if self.last["finish"] == "length":
                     print(dim("[reply cut off: raise num_predict or num_ctx]"))
                 if not reply.get("tool_calls"):
                     return
-                self.messages += [self.run_tool(call) for call in reply["tool_calls"]]
+                for call in reply["tool_calls"]:
+                    key = (call["function"]["name"], call["function"].get("arguments"))
+                    self.messages.append(self.run_tool(call, repeated=key in made))
+                    made.append(key)
         except BaseException:  # includes Ctrl-C: undo the unfinished turn
             del self.messages[start:]
             self.used, self.loaded = used, loaded
@@ -299,9 +337,33 @@ class BaseAgent:
             print(f"  last     {self.last['generated']} tokens generated at "
                   f"{self.last['speed']:.1f} tokens/s, {self.last['seconds']:.1f}s total")
 
+    def show_models(self):
+        """List the models, with a star by the active one."""
+        models = sorted(self.models(), key=lambda m: m["name"])
+        active = self.full_name(self.model)
+        if active not in [m["name"] for m in models]:
+            print(f"* {self.model}  (not downloaded)")
+        width = max((len(m["name"]) for m in models), default=0)
+        for m in models:
+            print(f"{'*' if m['name'] == active else ' '} {m['name']:{width}}  "
+                  f"{m['size'] / 1e9:5.1f} GB{'' if m['tools'] else '  (cannot call tools)'}")
+
+    def switch_model(self, name):
+        if self.full_name(name) not in [m["name"] for m in self.models()]:
+            raise ValueError(f"{name} is not downloaded. /model lists those that are; "
+                             f"to get it, run: ollama pull {name}")
+        self.model, self.used = name, None
+        print(f"  now using {name}")
+
+    @staticmethod
+    def full_name(model):
+        return model if ":" in model else model + ":latest"  # as Ollama lists it
+
     def show_skills(self):
         for s in self.skills.values():
             print(f"  {s.name}{' [loaded]' if s.name in self.loaded else ''}: {s.description}")
+            if s.name not in self.offered_skills():
+                print(f"    not offered to the model until a server with {s.needs_tool} is connected")
         for problem in self.skill_problems:
             print(f"  skipped {problem}")
         if not self.skills and not self.skill_problems:
@@ -339,16 +401,17 @@ class BaseAgent:
             self.ask(question.strip())
 
     def set_param(self, arg):
+        current = {**self.params, "verbose": self.verbose}
         if not arg:
             for name in PARAM_TYPES:
-                print(f"  {name:17}{self.params.get(name, '(model default)')}")
+                print(f"  {name:17}{current.get(name, '(model default)')}")
             return
         name, _, raw = arg.partition(" ")
         kind = PARAM_TYPES.get(name)
         if not kind:
             raise ValueError("usage: /set [name [value]]; names: " + ", ".join(PARAM_TYPES))
         if not raw.strip():
-            print(f"  {name} = {self.params.get(name, '(model default)')}")
+            print(f"  {name} = {current.get(name, '(model default)')}")
             return
         raw = raw.strip()
         if kind is bool:
@@ -359,7 +422,10 @@ class BaseAgent:
             value = kind(raw)
         if name == "num_ctx" and value < 1024:
             raise ValueError("num_ctx must be at least 1024")
-        self.params[name] = value
+        if name == "verbose":
+            self.verbose = value
+        else:
+            self.params[name] = value
         print(f"  {name} = {value}")
 
     def save(self, path):
@@ -389,9 +455,7 @@ class BaseAgent:
         elif name == "/set":
             self.set_param(arg)
         elif name == "/model":
-            if arg:
-                self.model, self.used = arg, None
-            print(f"  {self.model}")
+            self.switch_model(arg) if arg else self.show_models()
         elif name == "/skills":
             self.show_skills()
         elif name == "/skill":
@@ -425,6 +489,9 @@ def main(agent_class, description):
     p.add_argument("--mcp", metavar="NAME", action="append", default=[],
                    help="connect to an MCP server at startup; may be repeated")
     p.add_argument("--mcp-config", metavar="FILE", default=str(MCP_CONFIG), help="list of MCP servers")
+    p.add_argument("--verbose", action="store_true",
+                   help="show each HTTP request to Ollama and its response, on standard error "
+                        "(default: off; same as /set verbose true)")
     p.add_argument("query", nargs="?", help="ask one question and exit")
     a = p.parse_args()
     if a.skills != str(SKILLS_DIR) and not Path(a.skills).is_dir():
@@ -432,6 +499,7 @@ def main(agent_class, description):
     if a.mcp_config != str(MCP_CONFIG) and not Path(a.mcp_config).is_file():
         p.error(f"no such file: {a.mcp_config}")
     agent = agent_class(a.model, a.host, a.skills, a.mcp_config)
+    agent.verbose = a.verbose
     if a.system:
         agent.system = a.system
     if not a.query:

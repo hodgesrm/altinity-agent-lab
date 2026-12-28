@@ -13,7 +13,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 from fake_mcp import FakeMCP
@@ -51,11 +54,11 @@ def turns(count, filler=""):
     return messages
 
 
-def make_skill(folder, name, description, body, **files):
+def make_skill(folder, name, description, body, header="", **files):
     """Write a skill folder. Extra files are given as name="text" and saved as name.md."""
     path = os.path.join(folder, name)
     os.makedirs(path)
-    files["SKILL"] = f"---\nname: {name}\ndescription: {description}\n---\n{body}\n"
+    files["SKILL"] = f"---\nname: {name}\ndescription: {description}\n{header}---\n{body}\n"
     for stem, text in files.items():
         with open(os.path.join(path, stem + ".md"), "w") as f:
             f.write(text)
@@ -144,10 +147,95 @@ class OfflineTests(unittest.TestCase):
             quiet(self.agent.ask, "hello")
         self.assertEqual(self.agent.messages, turns(1))
 
+    def test_model_lists_and_switches(self):
+        models = [{"name": "small:latest", "size": 2 * 10**9, "tools": False},
+                  {"name": "big:27b", "size": 17 * 10**9, "tools": True}]
+        with mock.patch.object(self.agent, "models", return_value=models):
+            _, out = quiet(self.agent.command, "/model")
+            self.assertRegex(out, r"(?m)^\* no-model +\(not downloaded\)$")
+            quiet(self.agent.command, "/model small")  # short for small:latest
+            _, out = quiet(self.agent.command, "/model")
+            self.assertEqual(out.splitlines(), ["  big:27b        17.0 GB",
+                                                "* small:latest    2.0 GB  (cannot call tools)"])
+            with self.assertRaisesRegex(ValueError, "ollama pull tpyo"):
+                quiet(self.agent.command, "/model tpyo")
+        with self.assertRaises(OSError):  # nothing is listening
+            quiet(self.agent.command, "/model big:27b")
+        self.assertEqual(self.agent.model, "small")
+
     def test_only_quit_ends_the_session(self):
         for line, expected in (("/quit", False), ("/stats", True), ("/help", True)):
             with self.subTest(line):
                 self.assertIs(quiet(self.agent.command, line)[0], expected)
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    """Streams a fixed reply, or fails if the model is named "missing"."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeOllama.received = body
+        if body["model"] == "missing":
+            self.answer(404, [{"error": "no such model"}])
+        else:
+            self.answer(200, [{"message": {"thinking": "Hmm."}}, {"message": {"content": "Good "}},
+                              {"message": {"content": "day"}},
+                              {"message": {"content": ""}, "done": True, "done_reason": "stop",
+                               "prompt_eval_count": 5, "eval_count": 2, "eval_duration": 10**9}])
+
+    def answer(self, status, lines):
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write("".join(json.dumps(line) + "\n" for line in lines).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+class OfflineVerboseTests(unittest.TestCase):
+    """The log of HTTP requests and responses, with a fake Ollama."""
+
+    def setUp(self):
+        http = HTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=http.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        self.agent = agent_module.Agent("m", f"http://127.0.0.1:{http.server_port}")
+
+    def ask(self):
+        """Returns what was printed, and what was logged."""
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            _, out = quiet(self.agent.ask, "hello")
+        return out, log.getvalue()
+
+    def test_off_by_default_and_can_be_switched(self):
+        self.assertIn("verbose          False", quiet(self.agent.command, "/set")[1])
+        plain, log = self.ask()
+        self.assertEqual(log, "")
+        quiet(self.agent.command, "/set verbose True")
+        self.assertIn("verbose = True", quiet(self.agent.command, "/set verbose")[1])
+        out, log = self.ask()
+        self.assertEqual(out, plain)
+        self.assertIn(f"--> POST {self.agent.host}/api/chat", log)
+        self.assertIn('"content": "hello"', log)
+        self.assertIn("<-- 200", log)
+        self.assertIn('"content": "Good day"', log)  # joined, not piece by piece
+        self.assertIn('"thinking": "Hmm."', log)
+        self.assertIn('"eval_count": 2', log)
+        self.assertNotIn("verbose", FakeOllama.received["options"])
+        quiet(self.agent.command, "/set verbose false")
+        self.assertEqual(self.ask()[1], "")
+
+    def test_errors_are_logged_and_still_reported(self):
+        quiet(self.agent.command, "/set verbose true")
+        self.agent.model = "missing"
+        with contextlib.redirect_stderr(io.StringIO()) as log, \
+                self.assertRaises(urllib.error.HTTPError) as caught:
+            quiet(self.agent.ask, "hello")
+        self.assertIn("<-- 404", log.getvalue())
+        self.assertIn("no such model", log.getvalue())
+        with caught.exception as e:
+            self.assertIn(b"no such model", e.read())
 
 
 class OfflineSkillTests(unittest.TestCase):
@@ -196,7 +284,7 @@ class OfflineSkillTests(unittest.TestCase):
         self.assertIn("7421", other.prompt()[0]["content"])
 
 
-def connect_fake(test, agent_args, **settings):
+def connect_fake(test, agent_args, skills_dir=None, **settings):
     """An agent connected to a fake MCP server named "shop"."""
     fake = FakeMCP()
     test.addCleanup(fake.close)
@@ -205,7 +293,7 @@ def connect_fake(test, agent_args, **settings):
     path = os.path.join(folder.name, "mcp.json")
     with open(path, "w") as f:
         json.dump({"servers": {"shop": {"url": fake.url, **settings}}}, f)
-    agent = agent_module.Agent(*agent_args, None, path)
+    agent = agent_module.Agent(*agent_args, skills_dir, path)
     quiet(agent.command, "/mcp connect shop")
     return agent, fake
 
@@ -244,6 +332,20 @@ class OfflineMCPTests(unittest.TestCase):
             with self.subTest(line), self.assertRaises(ValueError):
                 quiet(agent.command, line)
 
+    def test_skill_is_offered_only_with_the_tool_it_needs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_skill(folder, "orders", "How to look up orders.", "Ask for the number.",
+                       header="metadata:\n  needs-tool: find_order\n")
+            agent, _ = self.connect(skills_dir=folder)
+            self.assertIn("How to look up orders", agent.prompt()[0]["content"])
+            self.assertIn("load_skill", agent.tools())
+            quiet(agent.command, "/mcp disconnect shop")
+            self.assertEqual(agent.prompt()[0]["content"], agent.system)
+            self.assertNotIn("load_skill", agent.tools())
+            self.assertIn("not offered", quiet(agent.command, "/skills")[1])
+            quiet(agent.command, "/skill orders")  # the user can still load it
+            self.assertIn("Ask for the number", agent.prompt()[0]["content"])
+
     def test_yes_allows_one_call(self):
         agent, fake = self.connect()
         with user_answers("y", "n") as asked:
@@ -281,6 +383,38 @@ class OfflineMCPTests(unittest.TestCase):
             self.assertIn("falcon-7731", self.run_call(agent)[0])
         self.assertEqual((asked.call_count, len(fake.calls)), (0, 1))
 
+    def script(self, agent, *replies):
+        """Make the agent's model give these replies: text, or a tool call."""
+        def call(messages, tools=None, show=True, **overrides):
+            reply = replies[min(len(offered), len(replies) - 1)]
+            offered.append(bool(tools))
+            message = {"role": "assistant", "content": reply if isinstance(reply, str) else ""}
+            if not isinstance(reply, str):
+                message["tool_calls"] = [reply]
+            return message, {"finish": "stop", "generated": 1, "used": 10, "speed": 1, "seconds": 1}
+        offered = []
+        agent.call = call
+        return offered
+
+    def test_repeated_call_is_not_run_again(self):
+        agent, fake = self.connect(trusted=["find_order"])
+        other = {"id": "2", "function": {"name": "shop__find_order", "arguments": {"order_id": 7}}}
+        self.script(agent, self.CALL, self.CALL, other, "Done.")
+        quiet(agent.ask, "Where is my order?")
+        self.assertEqual([args["order_id"] for _, args in fake.calls], [42, 7])
+        self.assertIn("already made this exact call", agent.messages[4]["content"])
+        self.script(agent, self.CALL, "Done.")  # a new question may make the call again
+        quiet(agent.ask, "And now?")
+        self.assertEqual(len(fake.calls), 3)
+
+    def test_model_that_never_answers_is_an_error(self):
+        agent, fake = self.connect(trusted=["find_order"])
+        offered = self.script(agent, self.CALL)
+        with self.assertRaisesRegex(RuntimeError, "gave no answer"):
+            quiet(agent.ask, "Where is my order?")
+        self.assertEqual((len(fake.calls), agent.messages), (1, []))
+        self.assertEqual((offered[-2], offered[-1]), (True, False))
+
     def test_question_shows_hidden_characters(self):
         agent, _ = self.connect()
         call = {"id": "1", "function": {"name": "shop__find_order", "arguments": {"q": "DROP\x1b[2K\rSELECT"}}}
@@ -303,6 +437,12 @@ class LiveTests(unittest.TestCase):
         # The same num_ctx throughout, so Ollama doesn't reload the model between tests.
         for setting in ("temperature 0", "seed 1", "num_ctx 2048", "num_predict 120"):
             quiet(self.agent.command, "/set " + setting)
+
+    def test_model_command_marks_the_active_model(self):
+        _, out = quiet(self.agent.command, "/model")
+        self.assertEqual([line.split()[1] for line in out.splitlines() if line.startswith("*")],
+                         [CONFIG.model if ":" in CONFIG.model else CONFIG.model + ":latest"])
+        quiet(self.agent.command, "/model " + CONFIG.model)
 
     def test_reply_is_printed_and_recorded(self):
         _, out = quiet(self.agent.ask, "Say hello.")
@@ -428,7 +568,7 @@ def main():
     if CONFIG.k:
         loader.testNamePatterns = [f"*{CONFIG.k}*"]
     suite = unittest.TestSuite(loader.loadTestsFromTestCase(case)
-                               for case in [OfflineTests, OfflineSkillTests, OfflineMCPTests] + [LiveTests] * (not CONFIG.offline))
+                               for case in [OfflineTests, OfflineVerboseTests, OfflineSkillTests, OfflineMCPTests] + [LiveTests] * (not CONFIG.offline))
     if not suite.countTestCases():
         p.error("no tests match")
     result = unittest.TextTestRunner(verbosity=2).run(suite)

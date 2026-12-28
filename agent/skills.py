@@ -1,5 +1,6 @@
 """Skills: folders of instructions the agent can load when a task needs them.
 
+The format is described at https://agentskills.io/specification.
 Each skill is a folder with a SKILL.md: a short header (name, description), then
 instructions. Only the header goes in the system prompt until the skill is loaded.
 """
@@ -13,7 +14,8 @@ def parse(text):
     """Split SKILL.md into (header dict, instructions).
 
     Reads the simple subset of YAML that skills use: `key: value` lines, quoted
-    values, and values continued on indented lines. Nested values aren't supported.
+    values, values continued on indented lines, and `metadata`, which is returned as
+    a dict. Other nested values aren't supported.
     """
     lines = text.lstrip("\ufeff").splitlines()
     if not lines or lines[0].strip() != "---":
@@ -22,17 +24,24 @@ def parse(text):
         end = next(i for i, line in enumerate(lines[1:], 1) if line.strip() == "---")
     except StopIteration:
         raise ValueError("the header has no closing ---") from None
-    header, key = {}, None
+
+    def unquote(value):
+        quoted = len(value) > 1 and value[0] == value[-1] and value[0] in "\"'"
+        return value[1:-1] if quoted else value
+
+    header, key, metadata = {}, None, {}
     for line in lines[1:end]:
-        if key and line[:1] in (" ", "\t"):
+        if key == "metadata" and line[:1] in (" ", "\t"):
+            name, _, value = line.partition(":")
+            metadata[name.strip()] = unquote(value.strip())
+        elif key and line[:1] in (" ", "\t"):
             header[key] = (header[key] + " " + line.strip()).strip()
         elif ":" in line and not line.startswith("#"):
             key, _, value = line.partition(":")
             key, value = key.strip(), value.strip()
             header[key] = "" if re.fullmatch(r"[|>][+-]?", value) else value
-    for key, value in header.items():
-        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
-            header[key] = value[1:-1]
+    header = {key: unquote(value) for key, value in header.items()}
+    header["metadata"] = metadata
     return header, "\n".join(lines[end + 1:]).strip()
 
 
@@ -47,6 +56,7 @@ class Skill:
         self.folder = Path(folder).resolve()
         header, _ = parse((self.folder / "SKILL.md").read_text(encoding="utf-8"))
         self.name, self.description = header.get("name", ""), header.get("description", "")
+        self.needs_tool = header["metadata"].get("needs-tool", "")  # an MCP tool it can't work without
         if not re.fullmatch(r"[a-z0-9-]{1,64}", self.name):
             raise ValueError("name must be 1-64 lowercase letters, digits or hyphens")
         if not self.description:

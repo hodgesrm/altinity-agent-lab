@@ -1,7 +1,7 @@
-# ClickHouse and its MCP server
+# Step 2: Start ClickHouse
 
-ClickHouse with sample data, and an MCP server that lets an agent query
-it. Both run in Docker Compose.
+In this step you start ClickHouse with sample data, and an MCP server that
+lets an agent query it. Both run in Docker Compose.
 
 ```
 agent --MCP over HTTP--> altinity-mcp --> ClickHouse (Altinity Antalya build)
@@ -63,6 +63,8 @@ Note: If you choose your own password, use only letters or digits.
 Special characters like '&' can stop the server or cause other problems. 
 
 `check.py` connects to the MCP server, runs a query, and confirms that writes are refused. Every line should start with `ok`.
+
+**Next:** [Step 3, the agent](../agent/README.md).
 
 ## Sample data
 

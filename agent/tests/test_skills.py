@@ -27,8 +27,16 @@ class SkillTests(unittest.TestCase):
         header, body = skills.parse(
             '---\nname: "quoted"\ndescription: >\n  first line\n  second: line\nurl: http://x\n---\n\nBody\n---\nmore')
         self.assertEqual(header, {"name": "quoted", "description": "first line second: line",
-                                  "url": "http://x"})
+                                  "url": "http://x", "metadata": {}})
         self.assertEqual(body, "Body\n---\nmore")
+
+    def test_metadata(self):
+        path = self.add("a", '---\nname: a\nmetadata:\n  author: me\n  needs-tool: "find: it"\n'
+                             'description: x\n---\nHi')
+        header, _ = skills.parse((path / "SKILL.md").read_text())
+        self.assertEqual(header["metadata"], {"author": "me", "needs-tool": "find: it"})
+        self.assertEqual(header["description"], "x")
+        self.assertEqual(skills.Skill(path).needs_tool, "find: it")
 
     def test_broken_skills_are_skipped_and_reported(self):
         self.add("good", "---\nname: good\ndescription: Works.\n---\nHi")

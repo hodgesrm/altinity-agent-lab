@@ -1,12 +1,14 @@
 ---
 name: clickhouse
-description: How to investigate data in ClickHouse. Use before running any query with a ClickHouse tool.
+description: How to query data in ClickHouse. Always load this before the first query, even for a simple count.
+metadata:
+  needs-tool: execute_query
 ---
 # Investigating with ClickHouse
 
 1. Find the tables: `SHOW TABLES`.
 2. Learn the columns before using a table: `DESCRIBE TABLE name`. Read the comments. Never guess column names or values.
-3. Start with totals, then narrow down. Results are limited to 100 rows, so use `count()`, `countIf(condition)`, `min`, `max` and `GROUP BY`, not `SELECT *`.
+3. Start with totals, then narrow down. Results are limited to 100 rows, so use `count()`, `countIf(condition)`, `min`, `max` and `GROUP BY`, not `SELECT *`. For a whole day, use a range, never `=`: `time >= '2026-01-31' AND time < '2026-02-01'`.
 4. To find when something went wrong, count errors per hour, then per minute around the worst hour:
 
    SELECT toStartOfHour(time) AS hour, countIf(status >= 500) AS errors, count() AS total

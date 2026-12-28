@@ -103,7 +103,7 @@ curl http://localhost:11434/api/chat -d '{
 
 The answer is in `message.content`. The agent is built on this one call.
 
-**Next:** [Step 2, the agent](../agent/README.md).
+**Next:** [Step 2, ClickHouse](../clickhouse/README.md).
 
 ## Reference
 
@@ -123,6 +123,8 @@ An agent sends long prompts, because they include its instructions, the conversa
 |---|---|---|
 | GPU | 438 tokens/s | 23 tokens/s |
 | CPU only (`benchmark.py --cpu`) | 138 tokens/s | 17 tokens/s |
+
+[Learn more](#learn-more) links to introductions to GPUs, model files and Ollama itself.
 
 ### Choosing a model
 
@@ -260,6 +262,22 @@ journalctl -u ollama --no-pager --pager-end   # Linux
 cat ~/.ollama/logs/server.log                 # macOS
 ```
 
+### Ollama's HTTP API
+
+- [API guide](https://docs.ollama.com/api): each call, with examples
+- [OpenAPI specification](https://docs.ollama.com/openapi.yaml): the formal definition of every call and field
+
+This project uses four of the calls:
+
+| Call | Purpose | Used by |
+|---|---|---|
+| [`/api/chat`](https://docs.ollama.com/api/chat) | Send messages and get a reply, with its timings | The agent, `benchmark.py` |
+| `/api/tags` | List downloaded models | The agent, `benchmark.py` |
+| `/api/show` | Show a model's details, such as whether it can call tools | `benchmark.py` |
+| `/api/ps` | List loaded models and how much of each is on the GPU | `benchmark.py` |
+
+Ollama also offers an [OpenAI-compatible API](https://docs.ollama.com/api/openai-compatibility) under `/v1`. This project uses Ollama's own.
+
 ### Useful commands
 
 | Command | Action |
@@ -272,3 +290,38 @@ cat ~/.ollama/logs/server.log                 # macOS
 ### Tests
 
 `python3 tests/test_model.py` tests the two scripts. It needs neither Ollama nor a GPU.
+
+### Learn more
+
+**How Ollama works.** Ollama runs in the background and waits for HTTP
+requests. When a request names a model, Ollama loads the model's file into
+memory, on the GPU if it fits, and starts an engine such as llama.cpp to
+run it. The engine reads the prompt, then writes the reply one token at a
+time. The model stays loaded for 5 minutes after its last use, so that the
+next request starts quickly.
+
+- [Ollama FAQ](https://docs.ollama.com/faq): loading models, GPU use, context size and where models are stored
+- [llama.cpp](https://github.com/ggml-org/llama.cpp): the engine that runs many of Ollama's models
+- [The life of an Ollama prompt](https://eli.thegreenplace.net/2024/the-life-of-an-ollama-prompt/): follows one request through the code. Optional and technical; it is from 2024, and some details have changed.
+
+**Model files (GGUF).** GGUF is a file format that holds a whole model:
+its weights, its vocabulary and its settings. The weights are usually
+quantized, which means stored with fewer bits to save memory, at a small
+cost in quality. `ollama show qwen3.5:4b` gives the type as `Q4_K_M`:
+roughly 4 to 5 bits per weight (`Q4`), a method called K-quants (`K`), and
+the medium-sized variant (`M`).
+
+- [GGUF on Hugging Face](https://huggingface.co/docs/hub/gguf): an introduction, with a table of quantization types
+- [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md): the formal definition
+
+**GPUs.** A GPU does thousands of simple calculations at once, which suits
+the matrix arithmetic in a model. Reading a prompt depends mostly on that
+computing power. Writing a reply depends mostly on memory speed, because
+the model's weights are read again for every token. That is why an
+integrated GPU, which shares the computer's memory, helps much more with
+reading than with writing.
+
+- [CPU vs GPU](https://blogs.nvidia.com/blog/whats-the-difference-between-a-cpu-and-a-gpu/): an introduction to parallel processing, from NVIDIA
+- [Integrated and discrete graphics](https://www.intel.com/content/www/us/en/support/articles/000057824/graphics.html): shared and dedicated memory, from Intel
+- [Integrated GPUs](https://en.wikipedia.org/wiki/Graphics_processing_unit#Integrated_graphics_processing_unit): why shared memory is slower, from Wikipedia
+- [LLM inference optimization](https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/): reading and writing in more depth, from NVIDIA. The first part is enough.

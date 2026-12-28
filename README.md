@@ -1,21 +1,8 @@
-# Local agent demo
+# Altinity Agent Lab
 
-A small AI agent that runs entirely on your own machine. It demonstrates:
-
-- changing the system prompt and model parameters mid-session
-- streaming replies and calling tools (one example, `get_time`)
-- loading skills: instructions the model reads only when it needs them
-- using MCP servers: querying ClickHouse, with your approval
-- managing context: usage stats, manual and automatic compaction, save
-  and load
-
-## Components
-
-| Directory | Contents |
-|---|---|
-| [model](model/README.md) | Checking your hardware, installing Ollama and running a model |
-| [agent](agent/README.md) | The command-line agent, its skills and its tests |
-| [clickhouse](clickhouse/README.md) | ClickHouse with sample data and its MCP server, in Docker Compose |
+Learn to run an AI agent with a local model and
+[ClickHouse](https://clickhouse.com) on your laptop or development host.
+The model, the agent and the database all run on your own computer.
 
 ```
 agent (Python) --HTTP--> Ollama (runs the model on the GPU)
@@ -23,31 +10,62 @@ agent (Python) --HTTP--> Ollama (runs the model on the GPU)
       +--MCP over HTTP--> MCP server --> ClickHouse
 ```
 
+You need Linux or macOS, Python 3.9 or newer, and ideally a GPU and
+16 GiB of free memory. An integrated GPU is fine.
+
+There are two ways to use this project:
+
+- [Quick start](#quick-start): get everything running and ask a question
+- [Lab](#lab): set up each part in turn and learn how it works
+
 ## Quick start
 
-With [Ollama and a model running](model/README.md):
+Install [Ollama](https://ollama.com/download) and
+[Docker](https://docs.docker.com/get-started/get-docker/) with Compose,
+and start both. Then, from this directory:
 
-```bash
-cd agent
-python3 agent.py
-```
+1. Download a model (3.3 GB):
 
-Type a question, or `/help` for commands.
+   ```bash
+   ollama pull qwen3.5:4b
+   ```
 
-To let the agent query ClickHouse, [start it](clickhouse/README.md) first, then:
+2. Start ClickHouse, with sample data and an MCP server. The first
+   command creates a random password, and is needed only once:
 
-```bash
-python3 agent.py --mcp clickhouse "Something went wrong in our online shop on 5 December 2026. Use ClickHouse to find out what happened and why, then write an incident report."
-```
+   ```bash
+   cd clickhouse
+   sed "s/^AGENT_PASSWORD=.*/AGENT_PASSWORD=$(openssl rand -hex 16)/" .env.example > .env && chmod 600 .env
+   docker compose up -d --wait
+   ```
 
-## Test
+3. Start the agent:
 
-```bash
-python3 model/tests/test_model.py
-cd agent
-python3 tests/test_skills.py
-python3 tests/test_mcp.py
-python3 tests/test_agent.py agent.py
-```
+   ```bash
+   cd ../agent
+   python3 agent.py --mcp clickhouse
+   ```
 
-See [agent/tests](agent/tests/README.md) for details.
+4. Ask a question, and answer `y` when the agent asks to run a query:
+
+   ```
+   > Something went wrong in our online shop on 5 December 2026. Use ClickHouse to find out what happened and why, then write an incident report.
+   ```
+
+Small models make mistakes, so check the queries before you trust the
+answer. Type `/help` for commands and `/quit` to leave. To stop
+ClickHouse, run `docker compose down` in the `clickhouse` directory.
+
+## Lab
+
+Follow the steps in order:
+
+| Step | What you do |
+|---|---|
+| 1. [Model](model/README.md) | Check your hardware, install Ollama, and run and measure a model |
+| 2. [ClickHouse](clickhouse/README.md) | Start ClickHouse with sample data, and an MCP server that lets an agent query it |
+| 3. [Agent](agent/README.md) | Try prompts, settings, tools, skills, ClickHouse queries and context management |
+
+## Tests
+
+See [model](model/README.md#tests) and [agent](agent/README.md#tests).

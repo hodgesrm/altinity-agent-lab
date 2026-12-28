@@ -1,6 +1,7 @@
 {
   "servers": {
     "clickhouse": {"url": "http://localhost:8080/mcp"},
-    "altinity": {"url": "http://localhost:8081/mcp"}
+    "altinity": {"url": "http://localhost:8081/mcp"},
+    "computer": {"url": "http://localhost:8082/mcp"}
   }
 }
