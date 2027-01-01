@@ -84,6 +84,18 @@ def can_call_tools(host, model):
     return "tools" in api(host, "/api/show", {"model": model}).get("capabilities", [])
 
 
+def find_loaded(host, model):
+    """Ollama's details of the model if it is in memory, or None."""
+    # Compare digests, because one model can have several names
+    names = (model, f"{model}:latest")
+    digest = next((m["digest"] for m in api(host, "/api/tags")["models"] if m["name"] in names), "")
+    return next((m for m in api(host, "/api/ps")["models"] if m["digest"] == digest), None)
+
+
+def unload_model(host, model):
+    api(host, "/api/chat", {"model": model, "messages": [], "keep_alive": 0})
+
+
 def measure(host, model, context, gpu_layers=None, unload=False):
     started = time.monotonic()
     options = {"num_ctx": context, "num_predict": REPLY_TOKENS, "temperature": 0}
@@ -91,20 +103,25 @@ def measure(host, model, context, gpu_layers=None, unload=False):
         options["num_gpu"] = gpu_layers
     settings = {"model": model, "stream": False, "options": options}
     tools = can_call_tools(host, model)
-    api(host, "/api/chat", {**settings, "messages": []})  # load the model
-    prompt = make_prompt()
-    reply = api(host, "/api/chat", {**settings, "think": False,
-                                    "messages": [{"role": "user", "content": prompt}]})
-    # Compare digests, because one model can have several names
-    names = (model, f"{model}:latest")
-    digest = next((m["digest"] for m in api(host, "/api/tags")["models"] if m["name"] in names), "")
-    loaded = next((m for m in api(host, "/api/ps")["models"] if m["digest"] == digest), None)
-    if loaded is None:
-        raise BenchmarkError(f"{model} was unloaded before it could be checked. Try again.")
-    seconds = time.monotonic() - started
-    # After a CPU run, later requests could reuse its settings if it stayed loaded
-    if unload or gpu_layers is not None:
-        api(host, "/api/chat", {"model": model, "messages": [], "keep_alive": 0})
+    if gpu_layers is None:
+        # Ollama keeps using a model as it was loaded, even if that was for the CPU only
+        loaded = find_loaded(host, model)
+        if loaded and loaded.get("size_vram", 0) < loaded["size"]:
+            unload_model(host, model)
+    try:
+        api(host, "/api/chat", {**settings, "messages": []})  # load the model
+        prompt = make_prompt()
+        reply = api(host, "/api/chat", {**settings, "think": False,
+                                        "messages": [{"role": "user", "content": prompt}]})
+        loaded = find_loaded(host, model)
+        if loaded is None:
+            raise BenchmarkError(f"{model} was unloaded before it could be checked. Try again.")
+        seconds = time.monotonic() - started
+    finally:
+        # Even after Ctrl-C, don't leave a CPU run loaded: later requests would use the CPU too
+        if unload or gpu_layers is not None:
+            with contextlib.suppress(BenchmarkError):  # keep the original error, if any
+                unload_model(host, model)
     read = reply["prompt_eval_count"] / reply["prompt_eval_duration"] * 1e9
     write = reply["eval_count"] / reply["eval_duration"] * 1e9
     return {"model": model, "context": context, "memory": loaded["size"] / 1e9,

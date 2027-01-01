@@ -2,9 +2,9 @@
 
 In this step you find out what your computer can run, install
 [Ollama](https://ollama.com), and start your first local model. Along the 
-way you learn about basic properies of models. You need a Linux or macOS
-computer, ideally with a GPU and at least 16 GiB of free memory, and
-Python 3.  Integrated GPUs are fine.
+way you learn about basic properties of models. You need a Linux or macOS
+computer with at least 8 GiB of free memory (16 GiB is better), ideally
+a GPU, and Python 3. Integrated GPUs are fine.
 
 - [Quick start](#quick-start): the steps to follow
 - [Reference](#reference): how it works, other models, GPU setup and troubleshooting
@@ -65,19 +65,71 @@ curl http://localhost:11434/api/version
 
 ### 3. Run your first model
 
+Start with a small model that can fit on virtually any desktop. Before
+you do anything else, start `htop` and `nvtop` in separate windows. Now
+pull the model and connect to it.
+
 ```bash
 ollama pull qwen3.5:4b      # a 3.3 GB download
 ollama run qwen3.5:4b
 ```
 
-Ask it something, and type `/bye` to leave. To watch the GPU work, run
-`nvtop` in a second terminal while it answers. You should see activity
-in `nvtop` whenever the model is working on questions.
+Ask your model a question. 
 
-### 4. Look at the model's properties
+```
+>>> What is ClickHouse and how does it differ from other databases?
+```
 
-Models differ in size, in how much text they can take into account, and in
-what they can do. `ollama show` tells you about a model you have downloaded:
+Watch the nvtop and htop windows while the model is working. You should
+see activity on the [i]GPU (nvtop) while the CPU (htop) is virtually
+idle. If you see no activity on the GPU that may mean Ollama is not
+properly configured. Consult [GPU Setup](#gpu-setup) for help in diagnosing
+why your GPU isn't running.
+
+Type `/bye` to leave.
+
+### 4. Learn how to estimate the maximum size of model you can run
+
+An integrated GPU (iGPU) uses the computer's RAM, so the model shares it
+with ClickHouse and your other programs. Run `python3 hardware.py` again to
+see how much a model can use. Then estimate what a model needs:
+
+**memory needed = download size + context + about 1 GB for Ollama itself**
+
+For example, `qwen3.5:4b` with the agent's 32,768-token context needs
+3.3 + 1 + 1 = about 5 GB. The same sum for each model:
+
+| Model | Download | Context (32,768 tokens) | Memory needed | Suits a system with |
+|---|---|---|---|---|
+| `qwen3.5:4b` | 3.3 GB | 1 GB | 5 GB | 8 GiB available |
+| `qwen3.5:9b` | 6.6 GB | 1 GB | 9 GB | 16 GiB available |
+| `qwen3.5:27b` | 17 GB | 2 GB | 20 GB | 32 GiB available |
+| `qwen3.5:35b` | 22 GB | 0.7 GB | 24 GB | 32 GiB available, or 64 GiB for a larger context |
+
+These are estimates. Leave at least another 2 GB for ClickHouse and the MCP
+server, which you start in [Lab Step 2](../clickhouse/README.md).
+
+This lab starts with `qwen3.5:4b` because it runs just about anywhere
+and lets us confirm that the GPU is accessible. Once we prove that works
+we can start to consider trade-offs of larger models.
+
+- **Quality or speed:** larger models usually give better answers and make fewer mistakes with tools, but an iGPU runs them slowly. `35b` uses only part of itself for each token, so it should be faster than `27b` despite its size.
+- **Model or context:** both use the same memory. The context consumes space in the K/V cache, which holds the keys and values computed for each token seen so far, greatly speeding up inference. It scales linearly with the number of tokens you allocate to the context. Doubling the context doubles its column in the table. A larger context holds longer conversations and query results; a larger model makes better use of them.
+- **Model or everything else:** if the model takes nearly all the memory, ClickHouse and your other programs slow down or fail.
+
+To check a model while it is loaded, run `ollama ps`. `SIZE` is the model
+plus its context, and `PROCESSOR` should be `100% GPU`. If it isn't, part
+of the model is running on the CPU, so use a smaller model or context.
+
+To learn more, see [How much VRAM do you need to run an LLM
+locally?](https://flaviocopes.com/llm-vram-requirements/)
+
+### 5. Look at the model's properties
+
+As you've seen, models differ in size and in how much context they
+can take into account. They also differ in what they can do.
+`ollama show` gives details about models you have downloaded, so you
+don't have to guess what they support:
 
 ```bash
 ollama show qwen3.5:4b
@@ -117,6 +169,7 @@ The output includes these sections (some lines are left out here):
 **Check for `tools` before you use a model with an agent.** Not every model
 has it. Compare an older model:
 
+
 ```bash
 ollama pull gemma2:2b      # a 1.6 GB download
 ollama show gemma2:2b
@@ -132,7 +185,7 @@ chat with it, but it can't query ClickHouse or use any other tool. Its
 context length is also much smaller, at 8,192 tokens. To delete it, run
 `ollama rm gemma2:2b`.
 
-### 5. Measure model performance
+### 6. Measure model performance
 
 The `benchmark.py` runs a simple prompt to test model performance. 
 
@@ -140,16 +193,18 @@ The `benchmark.py` runs a simple prompt to test model performance.
 python3 benchmark.py
 ```
 
+For example, on a laptop with an NVIDIA RTX PRO 2000 graphics card:
+
 ```
 Model           qwen3.5:4b
 Context         32,768 tokens
-Memory used     4.2 GB
+Memory used     4.1 GB
 On the GPU      100%
-Reads prompts   448 tokens/s
-Writes replies  23.2 tokens/s
+Reads prompts   1831 tokens/s
+Writes replies  75.5 tokens/s
 Calls tools     yes
-Typical turn    19.8 s
-Test time       10.5 s
+Typical turn    5.4 s
+Test time       7.5 s
 ```
 
 It prints a dot every 3 seconds while it works. `Typical turn` estimates
@@ -160,9 +215,10 @@ in memory.
 `On the GPU` should be 100%. If you have a GPU and see less, go to [GPU
 setup](#gpu-setup). To try other models, see [Comparing models](#comparing-models).
 
-### 6. Call it over HTTP
+### 7. Call it over HTTP
 
-Programs invoke the model through Ollama's HTTP API:
+Programs invoke the model through Ollama's HTTP API. You can call it yourself
+using `curl`, as shown in the following example: 
 
 ```bash
 curl http://localhost:11434/api/chat -d '{
@@ -173,8 +229,31 @@ curl http://localhost:11434/api/chat -d '{
 }'
 ```
 
-The answer is in `message.content`. This is the principle API call used
-by agents.
+The answer comes back in the `message.content` field in the HTTP response.
+It will look something like the following, but on a single line:
+
+```
+{
+  "model": "qwen3.5:4b",
+  "created_at": "2027-01-01T20:45:43.844847831Z",
+  "message": {
+    "role": "assistant",
+    "content": "ClickHouse is an open-source, column-oriented relational database management system (RDBMS) optimized for fast and scalable data analytics, particularly for processing large datasets with high query throughput on modest hardware."
+  },
+  "done": true,
+  "done_reason": "stop",
+  "total_duration": 1027189333,
+  "load_duration": 2250547,
+  "prompt_eval_count": 22,
+  "prompt_eval_cached_count": 18,
+  "prompt_eval_duration": 489124000,
+  "eval_count": 40,
+  "eval_duration": 472874000
+}
+```
+
+This is the principal API call used by agents. We will build on this in
+[step 3](../agent/README.md) of the lab to create our own agent for ClickHouse.
 
 **Next:** [Step 2, ClickHouse](../clickhouse/README.md).
 
@@ -195,13 +274,18 @@ Other programs use that memory too.
 
 An agent sends long prompts, because they include its instructions, the
 conversation and any query results. That makes reading speed important,
-and it's where a GPU helps most. The same laptop with and without its
-integrated GPU:
+and it's where a GPU helps most. On a laptop with an NVIDIA RTX PRO 2000
+graphics card, `qwen3.5:4b` read the benchmark's prompt about 20 times
+faster on the GPU:
 
-| `qwen3.5:4b` on a Radeon 860M laptop | Reads prompts | Writes replies |
-|---|---|---|
-| GPU | 438 tokens/s | 23 tokens/s |
-| CPU only (`benchmark.py --cpu`) | 138 tokens/s | 17 tokens/s |
+| `qwen3.5:4b` | Reads prompts |
+|---|---|
+| GPU | 1,831 tokens/s |
+| CPU only | 87 tokens/s |
+
+An integrated GPU has less computing power, so expect a smaller gain. To
+compare your own, run `benchmark.py` with and without `--cpu`. The CPU
+test can take several minutes.
 
 [Learn more](#learn-more) has links to introductions to GPUs, model files and Ollama itself.
 
@@ -221,8 +305,7 @@ from these:
 The free memory allows for a 32,768-token context and some room to spare.
 The figure for `4b` is based on measurement; the others are estimates.
 
-Larger models usually give better answers but are slower. On the laptop
-above, a 27B model (`qwen3.8:27b`) read 73 tokens/s and wrote 6. On
+Larger models usually give better answers but are slower. On
 shared memory, start with `4b` even if a larger one fits. Be aware that
 smaller models may make more mistakes when using tools.
 
@@ -245,7 +328,7 @@ smaller models may make more mistakes when using tools.
 
    ```bash
    python3 benchmark.py --model qwen3.5:2b
-   python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output horizontal
+   python3 benchmark.py --model qwen3.5:2b qwen3.5:4b --output horizontal
    ```
 
 This measures speed, not quality. To judge the answers, ask each model
@@ -269,10 +352,10 @@ option. Delete models you don't want with `ollama rm NAME`.
 To save results for a spreadsheet:
 
 ```bash
-python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output csv > results.csv
+python3 benchmark.py --model qwen3.5:2b qwen3.5:4b --output csv > results.csv
 ```
 
-Only results go into the file; progress and warnings got to stderr and
+Only results go into the file; progress and warnings go to stderr and
 still appear on the screen.
 
 The test sends about 1,500 tokens of made-up log lines and asks for a
@@ -282,16 +365,41 @@ story, which it stops at 128 tokens. Use `--verbose` to see both.
 
 The context is everything the model can take into account at once,
 measured in tokens (a token is part of a word). A larger one uses more
-memory: `qwen3.5:4b` takes 4.2 GB at 32,768 tokens and 5.7 GB at 65,536.
+memory: `qwen3.5:4b` takes 4.1 GB at 32,768 tokens and 5.2 GB at 65,536.
+It's important to agents because it determines the total amount of 
+text that an agent can submit to a model in a single call. Agents
+remember conversations and keep adding to them as users ask new questions. 
+They submit the entire stored conversation with each call. Models 
+see the same text again and again, with new information appended each time. 
 
-The agent asks Ollama for the size it needs, , which gives you a default
-setting. To try a different size, the `--context` option. Example:
-`python3 benchmark.py --context 65536`.
+In contrast to agents, models remember nothing between calls. Instead,
+the engine that runs the model keeps a cache of the keys and values that
+the model computes for each token it sees. The amount of information per
+token depends on the model structure, such as the number of layers that
+use full attention and the number and size of the KV heads in each. It
+also depends on the numeric precision of the cache. Ollama uses 16 bits
+per value by default, and can use 8 or 4 to save memory.
+
+Caching context information allows models to avoid constant recalculation
+of keys and values for previously seen tokens, thereby speeding up processing.
+The important point is that the cache size varies based on the model
+design and also scales linearly with your context size. Doubling the
+context size doubles the amount of cache that will be allocated.
+
+The agent asks Ollama for 32,768 tokens by default. To change that, use
+`/set num_ctx` in the agent. To measure a different size, use the
+benchmark's `--context` option. Example: `python3 benchmark.py --context 65536`.
+
+(In case you are wondering this is where models get complicated. To 
+predict the memory you have to understand the model structure, including
+how mechanisms like attention work. Look
+[here](https://www.nvidia.com/en-us/glossary/kv-cache/) for more information
+about what's going on inside.)
 
 ### GPU setup
 
 First check whether the GPU is being used. Run a model, then while it is 
-running excute:
+running execute:
 
 ```bash
 ollama ps
@@ -336,13 +444,29 @@ sudo systemctl restart ollama
 
 Don't set `HSA_OVERRIDE_GFX_VERSION`, although many guides suggest it. On the 860M, Ollama works through Vulkan without it.
 
-**AMD graphics cards on Linux:** need AMD's ROCm 7 driver; see the GPU page.
+**AMD graphics cards on Linux:** need AMD's ROCm 7 driver. Ollama can run some cards that ROCm doesn't support through Vulkan instead; see the GPU page.
 
 **Intel GPUs on Linux:** Ollama uses Vulkan, which may need extra packages from your distribution.
 
 Final note: Documentation on GPU setup for Ollama is somewhat sparse.
 Frontier models like Claude Opus or OpenAI Astra can solve problems with
 GPUs quickly, so lean on these if you run into trouble.
+
+### Stuck on the CPU
+
+Once Ollama has loaded a model for the CPU only, later requests with the
+same context size use it that way too, even if they don't ask for the
+CPU. `benchmark.py --cpu` avoids this by unloading the model when it
+finishes or you press Ctrl-C. If it is killed outright, it can't, and the
+model stays on the CPU.
+
+The next run of `benchmark.py` without `--cpu` corrects this. The agent
+doesn't: it uses the same context size, so it runs slowly on the CPU. To
+fix it, unload the model. The next request loads it on the GPU again:
+
+```bash
+ollama stop qwen3.5:4b
+```
 
 ### Changing Ollama's settings
 
@@ -357,14 +481,15 @@ Ollama reads its settings from environment variables when it starts.
 |---|---|
 | `Cannot reach Ollama` | Linux: `sudo systemctl restart ollama`. macOS: open the Ollama app. |
 | Slow replies | Check `ollama ps`, then see [GPU setup](#gpu-setup) |
+| `ollama ps` shows `100% CPU`, but the GPU worked before | The model may still be loaded from a CPU-only run; see [Stuck on the CPU](#stuck-on-the-cpu). Run `ollama stop qwen3.5:4b` and try again. |
 | The first reply is slow, later ones aren't | Normal: Ollama is loading the model. It unloads it after 5 idle minutes. |
 | The computer slows down or runs out of memory | Use a smaller model or context, and free memory with `ollama stop qwen3.5:4b` |
 
 Ollama's log shows which GPUs it found when it started:
 
 ```bash
-journalctl -u ollama --no-pager --pager-end   # Linux
-cat ~/.ollama/logs/server.log                 # macOS
+journalctl -u ollama -b --no-pager | grep "inference compute"   # Linux
+grep "inference compute" ~/.ollama/logs/server.log              # macOS
 ```
 
 ### Ollama's HTTP API

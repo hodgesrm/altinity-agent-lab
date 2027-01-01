@@ -70,7 +70,7 @@ the model.
 >
 > `/model` marks these models with `(cannot call tools)`. You can also run
 > `ollama show NAME` and look for `tools` under `Capabilities`, as described in
-> [step 1](../model/README.md#4-look-at-the-models-properties).
+> [step 1](../model/README.md#5-look-at-the-models-properties).
 
 ### 2. Context, or how agents remember conversations
 

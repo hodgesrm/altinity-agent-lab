@@ -147,6 +147,20 @@ class Benchmark(unittest.TestCase):
         self.measure(0, gpu_layers=0)
         self.assertEqual(self.sent[-1][1]["keep_alive"], 0)
 
+    def test_interrupted_cpu_run_unloads_the_model(self):
+        with mock.patch.object(benchmark, "make_prompt", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.measure(0, gpu_layers=0)
+        self.assertEqual(self.sent[-1][1]["keep_alive"], 0)
+
+    def test_model_left_on_the_cpu_is_reloaded(self):
+        def unloads():
+            return [body for _, body in self.sent if body and body.get("keep_alive") == 0]
+        self.measure(0)
+        self.assertEqual(len(unloads()), 1)
+        self.measure(1000)  # already on the GPU
+        self.assertEqual(unloads(), [])
+
     def test_outputs(self):
         results = [self.measure(1000), {**self.measure(1000), "model": 'odd,"name'}]
         for r in results:
