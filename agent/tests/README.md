@@ -30,7 +30,7 @@ The exit code is 0 if everything passes. A full run takes about 40 seconds on a 
 
 ## What is tested
 
-- **Offline:** skill commands, MCP commands and approval, `/set`, `/model`, the verbose log, `/system`, `/history`, `/clear`, `/save`, `/load` and `/quit`, bad input, and an unreachable server.
+- **Offline:** skill commands, MCP commands and approval, `/set`, `/model`, models that can't call tools, the verbose log, `/system`, `/history`, `/clear`, `/save`, `/load` and `/quit`, bad input, and an unreachable server.
 - **Live:** the model loading a skill, using an MCP tool, answering when it runs out of tool calls, skills surviving compaction, replies, system prompt, memory of earlier turns, reply length limit, tool calls, manual and automatic compaction, oversized messages, and the command line.
 
 Live tests depend on what the model says. They use temperature 0 and simple questions, but a different or smaller model may fail some of them.

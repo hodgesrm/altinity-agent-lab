@@ -50,6 +50,28 @@ Compare the answers and the speed; `/stats` shows the speed of the last
 reply. The first reply after a switch is slower, because Ollama has to load
 the model.
 
+> **Note:** Some models don't support tools. You can chat with them, but
+> they can't use the agent's built-in tools, such as `get_time`, or any
+> tools from MCP servers. That means they can't query ClickHouse, so
+> sections 4 to 6 won't work. They can't load skills by themselves either.
+>
+> The agent warns you when you start it with such a model or switch to
+> one, and doesn't offer it any tools:
+>
+> ```
+> > /model gemma2:2b
+>   now using gemma2:2b
+>   WARNING: gemma2:2b can't call tools. You can chat with it, but these won't work:
+>     - MCP servers, including clickhouse: it can't query your database
+>     - built-in tools, such as get_time
+>     - loading skills by itself
+>   It may make up answers instead. /model lists the models you have.
+> ```
+>
+> `/model` marks these models with `(cannot call tools)`. You can also run
+> `ollama show NAME` and look for `tools` under `Capabilities`, as described in
+> [step 1](../model/README.md#4-look-at-the-models-properties).
+
 ### 2. Context, or how agents remember conversations
 
 The *context* is all the text the model receives with a request: the system
@@ -333,7 +355,7 @@ python3 agent.py --system "Talk like a pirate."    # start with another system p
 
 ### All settings
 
-Change these with `/set NAME VALUE`. The first four are explained in the [quick start](#3-see-who-decides-settings).
+Change these with `/set NAME VALUE`. The first four are explained in the [quick start](#3-modifying-behavior-with-settings).
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -356,7 +378,7 @@ Change `temperature` first, and leave the others alone unless you have a reason.
 ### See what is sent
 
 `/set verbose true`, or starting with `--verbose`, shows each HTTP
-request to Ollama and its response. The [quick start](#4-watch-it-use-a-tool)
+request to Ollama and its response. The [quick start](#4-watch-the-agent-use-a-tool)
 explains what to look for.
 
 Ollama streams a reply as many small pieces. The log joins them into one
@@ -547,6 +569,7 @@ the limit with `/set num_ctx 65536`.
 |---|---|
 | `Cannot reach Ollama` | Start Ollama; see [step 1](../model/README.md#troubleshooting) |
 | `Ollama error 404` | Download the model: `ollama pull qwen3.5:4b` |
+| `WARNING: ... can't call tools` | To use tools, skills or ClickHouse, switch to a model that can call tools; see [the note on models](#1-start-the-agent-and-switch-models) |
 | `cannot reach clickhouse` | Start ClickHouse; see [step 2](../clickhouse/README.md#quick-start) |
 | `cannot reach computer` | Start `python3 example_mcp.py` in another terminal |
 | `Cannot use port 8082` | Use `--port` with another number, and change the address in `mcp.json` |

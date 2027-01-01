@@ -82,6 +82,7 @@ class BaseAgent:
         self.mcp_config = mcp_config
         self.servers = {}      # connected MCP servers, by name
         self.approved = set()  # MCP tools the user has allowed for this session
+        self.can_call_tools = True  # whether the model can; see check_model()
         self.clear()
 
     # --- For the agent file to provide ---
@@ -142,7 +143,10 @@ class BaseAgent:
         """The tools on offer now: built in, for skills, and from MCP servers.
 
         MCP tools are named server__tool and need approval unless trusted.
+        Empty if the model can't call tools, because Ollama refuses requests that offer them.
         """
+        if not self.can_call_tools:
+            return {}
         return {**TOOLS, **self.skill_tools(), **{
             f"{server.name}__{name}": {
                 "description": tool.get("description", ""), "parameters": tool.get("inputSchema", {"type": "object"}),
@@ -152,6 +156,8 @@ class BaseAgent:
 
     def offered_skills(self):
         """Skills the model may load now: those whose needed tool, if any, is connected."""
+        if not self.can_call_tools:  # loading a skill is a tool call
+            return {}
         connected = {tool for server in self.servers.values() for tool in server.tools}
         return {name: s for name, s in self.skills.items()
                 if not s.needs_tool or s.needs_tool in connected}
@@ -233,6 +239,9 @@ class BaseAgent:
         self.servers[name] = server
         self.used = None  # the tools' descriptions add to the prompt
         print(f"  connected to {name}: {', '.join(server.tools) or 'no tools'}")
+        if not self.can_call_tools:
+            print(f"  WARNING: {self.model} can't call tools, so it can't use {name}. "
+                  "Switch to another model with /model NAME.")
 
     def disconnect(self, name):
         if name not in self.servers:
@@ -357,6 +366,21 @@ class BaseAgent:
                              f"to get it, run: ollama pull {name}")
         self.model, self.used = name, None
         print(f"  now using {name}")
+        self.check_model()
+
+    def check_model(self):
+        """Find out whether the model can call tools, and warn if it can't."""
+        try:
+            found = {m["name"]: m["tools"] for m in self.models()}
+        except (OSError, ValueError, KeyError):
+            found = {}  # the next question will report the problem
+        self.can_call_tools = found.get(self.full_name(self.model), True)
+        if not self.can_call_tools:
+            print(f"  WARNING: {self.model} can't call tools. You can chat with it, but these won't work:\n"
+                  "    - MCP servers, including clickhouse: it can't query your database\n"
+                  "    - built-in tools, such as get_time\n"
+                  "    - loading skills by itself\n"
+                  "  It may make up answers instead. /model lists the models you have.")
 
     @staticmethod
     def full_name(model):
@@ -365,7 +389,9 @@ class BaseAgent:
     def show_skills(self):
         for s in self.skills.values():
             print(f"  {s.name}{' [loaded]' if s.name in self.loaded else ''}: {s.description}")
-            if s.name not in self.offered_skills():
+            if not self.can_call_tools:
+                print(f"    not offered to the model, because {self.model} can't call tools")
+            elif s.name not in self.offered_skills():
                 print(f"    not offered to the model until a server with {s.needs_tool} is connected")
         for problem in self.skill_problems:
             print(f"  skipped {problem}")
@@ -380,6 +406,8 @@ class BaseAgent:
         if arg:
             raise ValueError("usage: /mcp, /mcp connect NAME or /mcp disconnect NAME")
         config = mcp_tools.load_config(self.mcp_config) if self.mcp_config else {}
+        if config and not self.can_call_tools:
+            print(f"  WARNING: {self.model} can't call tools, so it can't use these servers.")
         for name in config:
             server = self.servers.get(name)
             print(f"  {name}: {'connected' if server else 'not connected'}, {config[name]['url']}")
@@ -444,6 +472,7 @@ class BaseAgent:
         for k, v in values.items():
             setattr(self, k, v)
         print(f"  loaded {path} ({len(self.messages)} messages)")
+        self.check_model()
 
     def command(self, line):
         """Run a slash command. Returns False to exit."""
@@ -502,13 +531,14 @@ def main(agent_class, description):
     if a.mcp_config != str(MCP_CONFIG) and not Path(a.mcp_config).is_file():
         p.error(f"no such file: {a.mcp_config}")
     agent = agent_class(a.model, a.host, a.skills, a.mcp_config)
-    agent.verbose = a.verbose
     if a.system:
         agent.system = a.system
     if not a.query:
         print(f"{agent.model} | {len(agent.skills)} skill(s) | /help for commands, Ctrl-D to exit")
         for problem in agent.skill_problems:
             print(f"Skipped skill {problem}")
+    agent.check_model()
+    agent.verbose = a.verbose  # set after the check, so the log starts with the first question
     for name in a.mcp:
         try:
             agent.connect(name)

@@ -74,7 +74,65 @@ Ask it something, and type `/bye` to leave. To watch the GPU work, run
 `nvtop` in a second terminal while it answers. You should see activity
 in `nvtop` whenever the model is working on questions.
 
-### 4. Measure model performance
+### 4. Look at the model's properties
+
+Models differ in size, in how much text they can take into account, and in
+what they can do. `ollama show` tells you about a model you have downloaded:
+
+```bash
+ollama show qwen3.5:4b
+```
+
+The output includes these sections (some lines are left out here):
+
+```
+  Model
+    architecture        qwen35
+    parameters          4.2B
+    context length      262144
+    embedding length    2560
+    quantization        Q4_K_M
+
+  Capabilities
+    completion
+    vision
+    tools
+    thinking
+
+  Parameters
+    presence_penalty    1.5
+    temperature         1
+    top_k               20
+    top_p               0.95
+```
+
+| Property | What it tells you |
+|---|---|
+| `parameters` (under `Model`) | The number of weights, here 4.2 billion. More usually means better answers, but more memory and slower replies. |
+| `context length` | The most tokens the model supports. Ollama can run it with fewer to save memory; see [Context size](#context-size). |
+| `quantization` | How the weights are compressed; see [Model files](#learn-more) |
+| `Capabilities` | What the model can do: `completion` is writing text, `vision` is reading images, `tools` is calling tools, and `thinking` is reasoning before it answers |
+| `Parameters` (the section) | The model's default settings, which a program can override in each request |
+
+**Check for `tools` before you use a model with an agent.** Not every model
+has it. Compare an older model:
+
+```bash
+ollama pull gemma2:2b      # a 1.6 GB download
+ollama show gemma2:2b
+```
+
+```
+  Capabilities
+    completion
+```
+
+This model can chat, but it can't call tools. The agent in step 3 can
+chat with it, but it can't query ClickHouse or use any other tool. Its
+context length is also much smaller, at 8,192 tokens. To delete it, run
+`ollama rm gemma2:2b`.
+
+### 5. Measure model performance
 
 The `benchmark.py` runs a simple prompt to test model performance. 
 
@@ -102,7 +160,7 @@ in memory.
 `On the GPU` should be 100%. If you have a GPU and see less, go to [GPU
 setup](#gpu-setup). To try other models, see [Comparing models](#comparing-models).
 
-### 5. Call it over HTTP
+### 6. Call it over HTTP
 
 Programs invoke the model through Ollama's HTTP API:
 
@@ -332,6 +390,7 @@ Ollama also offers an [OpenAI-compatible API](https://docs.ollama.com/api/openai
 | Command | Action |
 |---|---|
 | `ollama list` | List downloaded models and their sizes |
+| `ollama show NAME` | Show a model's properties, such as its context length and capabilities |
 | `ollama ps` | Show loaded models and whether they are on the GPU |
 | `ollama stop NAME` | Unload a model from memory |
 | `ollama rm NAME` | Delete a downloaded model |

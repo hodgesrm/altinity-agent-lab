@@ -163,6 +163,18 @@ class OfflineTests(unittest.TestCase):
             quiet(self.agent.command, "/model big:27b")
         self.assertEqual(self.agent.model, "small")
 
+    def test_warns_about_a_model_that_cannot_call_tools(self):
+        models = [{"name": "chat:2b", "size": 1, "tools": False}, {"name": "full:4b", "size": 1, "tools": True}]
+        self.assertIn("get_time", self.agent.tools())
+        with mock.patch.object(self.agent, "models", return_value=models):
+            _, out = quiet(self.agent.command, "/model chat:2b")
+            self.assertRegex(out, "WARNING: chat:2b can't call tools")
+            self.assertIn("clickhouse", out)
+            self.assertEqual(self.agent.tool_schemas(), [])
+            _, out = quiet(self.agent.command, "/model full:4b")
+            self.assertNotIn("WARNING", out)
+            self.assertIn("get_time", self.agent.tools())
+
     def test_only_quit_ends_the_session(self):
         for line, expected in (("/quit", False), ("/stats", True), ("/help", True)):
             with self.subTest(line):
@@ -171,6 +183,10 @@ class OfflineTests(unittest.TestCase):
 
 class FakeOllama(BaseHTTPRequestHandler):
     """Streams a fixed reply, or fails if the model is named "missing"."""
+
+    def do_GET(self):
+        self.answer(200, [{"models": [{"name": "chat:2b", "size": 1, "capabilities": ["completion"]},
+                                      {"name": "full:4b", "size": 1, "capabilities": ["completion", "tools"]}]}])
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -225,6 +241,13 @@ class OfflineVerboseTests(unittest.TestCase):
         self.assertNotIn("verbose", FakeOllama.received["options"])
         quiet(self.agent.command, "/set verbose false")
         self.assertEqual(self.ask()[1], "")
+
+    def test_tools_are_sent_only_to_models_that_can_call_them(self):
+        for model, expected in (("chat:2b", False), ("full:4b", True)):
+            with self.subTest(model):
+                quiet(self.agent.command, "/model " + model)
+                self.ask()
+                self.assertEqual("tools" in FakeOllama.received, expected)
 
     def test_errors_are_logged_and_still_reported(self):
         quiet(self.agent.command, "/set verbose true")
@@ -345,6 +368,18 @@ class OfflineMCPTests(unittest.TestCase):
             self.assertIn("not offered", quiet(agent.command, "/skills")[1])
             quiet(agent.command, "/skill orders")  # the user can still load it
             self.assertIn("Ask for the number", agent.prompt()[0]["content"])
+
+    def test_model_that_cannot_call_tools(self):
+        agent, _ = self.connect(skills_dir=make_door_skill(self))
+        agent.can_call_tools = False
+        self.assertEqual(agent.tools(), {})
+        self.assertEqual(agent.prompt()[0]["content"], agent.system)
+        self.assertIn("can't call tools", quiet(agent.command, "/skills")[1])
+        self.assertIn("WARNING", quiet(agent.command, "/mcp")[1])
+        quiet(agent.command, "/mcp disconnect shop")
+        self.assertIn("it can't use shop", quiet(agent.command, "/mcp connect shop")[1])
+        quiet(agent.command, "/skill door-codes")  # the user can still load it
+        self.assertIn("7421", agent.prompt()[0]["content"])
 
     def test_yes_allows_one_call(self):
         agent, fake = self.connect()
