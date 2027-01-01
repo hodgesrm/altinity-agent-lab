@@ -22,8 +22,23 @@
         <ip>::/0</ip>
       </networks>
       <grants>
-        <query>GRANT SELECT ON demo.*</query>
+        <query>GRANT SELECT ON shop.*</query>
+        <query>GRANT SELECT ON system.query_log</query>
+        <query>GRANT SELECT ON system.parts</query>
+        <query>GRANT SELECT ON system.mutations</query>
       </grants>
     </agent>
+    <!-- The shop application, which can only use its own database -->
+    <app>
+      <password from_env="APP_PASSWORD"/>
+      <profile>default</profile>
+      <quota>default</quota>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <grants>
+        <query>GRANT SELECT, INSERT, ALTER, CREATE DATABASE, CREATE TABLE, CREATE VIEW, DROP DATABASE, DROP TABLE, DROP VIEW ON shop.*</query>
+      </grants>
+    </app>
   </users>
 </clickhouse>

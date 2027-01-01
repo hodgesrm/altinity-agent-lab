@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Check an MCP server for ClickHouse: connect, list tools, query, and refuse writes.
 
-    python3 check.py                                     # local, with the sample data
-    python3 check.py --url http://localhost:8081/mcp     # Altinity.Cloud
+Run: python3 check.py
 """
 import argparse
 import json
@@ -54,9 +53,9 @@ class MCP:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("--url", default="http://localhost:8080/mcp")
+    p.add_argument("--url", default="http://localhost:8080/mcp", help="the MCP server's address")
     a = p.parse_args()
-    local, failed = a.url == p.get_default("url"), []
+    failed = []
 
     def check(what, ok, detail=""):
         print(f"{'ok  ' if ok else 'FAIL'}  {what}" + (f"\n      {detail[:300]}" if not ok else ""))
@@ -72,13 +71,11 @@ def main():
         check("a query works", *mcp.query("SELECT version()"))
         ok, text = mcp.query("CREATE TABLE default.check_write (x Int8) ENGINE = Memory")
         check("a write is refused", not ok, text)
-        if local:
-            ok, text = mcp.query("SELECT count() AS n FROM demo.requests WHERE status = 503")
-            check("sample data is loaded", ok and '"rows"' in text and "[[0]]" not in text, text)
-            ok, text = mcp.query("SELECT * FROM demo.requests")
-            check("large results are cut", ok and "truncated" in text, text)
-            ok, text = mcp.query("SELECT name FROM system.users")
-            check("other databases are off limits", not ok, text)
+        check("system tables for diagnosis can be read", *mcp.query("SELECT count() FROM system.parts"))
+        ok, text = mcp.query("SELECT number FROM numbers(100000)")
+        check("large results are cut", ok and "truncated" in text, text)
+        ok, text = mcp.query("SELECT name FROM system.users")
+        check("other databases are off limits", not ok, text)
     except (OSError, RuntimeError, ValueError, KeyError) as e:
         check("talk to " + a.url, False, f"{type(e).__name__}: {e}")
     sys.exit(bool(failed))

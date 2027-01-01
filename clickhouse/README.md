@@ -1,6 +1,6 @@
-# Step 2: Start ClickHouse
+# Agent Lab Step 2: Start ClickHouse
 
-In this step you start ClickHouse with sample data, and an MCP server that
+In this step you start ClickHouse, and an MCP server that
 lets an agent query it. Both run in Docker Compose.
 
 ```
@@ -8,9 +8,48 @@ agent --MCP over HTTP--> altinity-mcp --> ClickHouse (Altinity Antalya build)
        localhost:8080/mcp
 ```
 
-## Install Docker
+- [Quick start](#quick-start): the steps to follow
+- [Reference](#reference): installing Docker, applying changes, users, security and versions
 
-Ubuntu 26.04 is shown below. See [Install Docker Engine](https://docs.docker.com/engine/install/) for other distributions. 
+## Quick start
+
+Run all commands from this `clickhouse` directory.
+
+1. [Install Docker Compose](https://docs.docker.com/compose/install/). For
+   Ubuntu, see also [the steps below](#installing-docker).
+
+2. Create passwords for the agent and for the shop application in step 3.
+   You need to do this only once:
+
+   ```bash
+   printf "AGENT_PASSWORD=%s\nAPP_PASSWORD=%s\n" $(openssl rand -hex 16) $(openssl rand -hex 16) > .env
+   ```
+
+3. Start ClickHouse and the MCP server:
+
+   ```bash
+   docker compose up -d --wait
+   ```
+
+4. Check that they work using check.py. Every output line should start with 
+   `ok`:
+
+   ```bash
+   python3 check.py
+   ```
+
+To stop the cluster, run `docker compose down`. Your data is kept.
+
+**Next:** [Step 3, the agent](../agent/README.md).
+
+## Reference
+
+### Installing Docker
+
+On macOS, install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/),
+which includes Compose.
+
+Ubuntu 26.04 is shown below. See [Install Docker Engine](https://docs.docker.com/engine/install/) for other Linux distributions.
 
 First, set up the apt repo for Docker. 
 ```bash
@@ -48,63 +87,54 @@ for this to take effect.
 sudo usermod -aG docker $USER
 ```
 
-## Start
+### Applying changes
 
-Run these from this `clickhouse` directory. The first command creates
-`.env` with a random password:
+After you change `compose.yaml` or `.env`, run the start command again.
+Compose recreates only the containers that the change affects, and keeps
+your data:
 
 ```bash
-sed "s/^AGENT_PASSWORD=.*/AGENT_PASSWORD=$(openssl rand -hex 16)/" .env.example > .env && chmod 600 .env
 docker compose up -d --wait
-python3 check.py
 ```
 
-Note: If you choose your own password, use only letters or digits. 
-Special characters like '&' can stop the server or cause other problems. 
+Compose doesn't notice changes to `users.xml`. For that, use:
 
-`check.py` connects to the MCP server, runs a query, and confirms that writes are refused. Every line should start with `ok`.
+```bash
+docker compose up -d --wait --force-recreate
+```
 
-**Next:** [Step 3, the agent](../agent/README.md).
+To start again with an empty database, run `docker compose down -v` first.
+The -v option deletes all your data volumes.
 
-## Sample data
+### Passwords
 
-The `demo` database holds one week of traffic to a small online shop, 1-7 December 2026:
+The MCP server connects to ClickHouse with `AGENT_PASSWORD` from `.env`,
+and the [shop application](../agent/README.md#the-shop) with `APP_PASSWORD`.
+Git ignores that file. If you choose your own, use only letters and digits.
+Special characters like `&` can stop the server.
 
-- `demo.requests`: 201,600 HTTP requests, with time, service, region, status and duration.
-- `demo.deployments`: releases and configuration changes.
+### Users
 
-Something went wrong on 5 December. The tables show what and why, which makes a good question for the agent.
+| User | Can do |
+|---|---|
+| `agent` | Read the `shop` database and three system tables: `query_log`, `parts` and `mutations` |
+| `app` | Read and change the `shop` database only |
+| `default` | Administer everything, but only from inside the container. It has no password. |
 
-The scripts in `init/` run only when the database is first created. After changing them, run `docker compose down -v` and start again.
+They are set in [users.xml](users.xml). `query_log` holds the text of
+every query by every user, which may include private data. Consider that
+before you give an agent access to it in production.
 
-## Use an Altinity.Cloud cluster
+### Security
 
-This runs only the MCP server, connected to your cluster. It uses port 8081, so it can run alongside the local setup.
-
-1. In your cluster, create a read-only user for the agent, for example:
-
-   ```sql
-   CREATE USER agent IDENTIFIED BY '<password>' SETTINGS readonly = 2;
-   GRANT SELECT ON <database>.* TO agent;
-   ```
-
-2. Fill in the `ALTINITY_` settings in `.env`.
-3. Start and check it:
-
-   ```bash
-   docker compose -f compose.altinity.yaml up -d --wait
-   python3 check.py --url http://localhost:8081/mcp
-   ```
-
-Your cluster must accept connections from this computer's address.
-
-## Security
-
-- **Read-only twice:** the MCP server offers no tool for writing, and its database user can only read the `demo` database.
+- **Read-only twice:** the MCP server offers no tool for writing, and its database user, `agent`, can only read. See [Users](#users).
 - **This computer only:** the MCP server has no authentication, so its port is published on `127.0.0.1`. Any program on this computer can use it. Don't publish it more widely without turning on authentication.
-- **ClickHouse itself** isn't published at all. Its administrator has no password, but can connect only from inside the container.
+- **ClickHouse itself** is also published only on `127.0.0.1`, on ports 8123 (HTTP) and 9000 (native). Connect as `agent` or `app` with the passwords in `.env`.
 - **Small results:** queries stop at 100 rows, about 20 KB or 30 seconds, to protect the model's context.
 
-## Versions
+### Versions
 
-The image versions are fixed in `compose.yaml` and `compose.altinity.yaml`. Newer ones are listed for [Altinity's ClickHouse builds](https://hub.docker.com/r/altinity/clickhouse-server/tags) (choose tags containing `altinityantalya`) and [altinity-mcp](https://github.com/Altinity/altinity-mcp/releases).
+The image versions are fixed in `compose.yaml`. Newer ones are listed
+for [Altinity's ClickHouse builds](https://hub.docker.com/r/altinity/clickhouse-server/tags)
+(choose tags containing `altinityantalya`) and
+[altinity-mcp](https://github.com/Altinity/altinity-mcp/releases).

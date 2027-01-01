@@ -1,6 +1,10 @@
-# Step 1: Get a model running
+# Agent Lab Step 1: Get a model running
 
-In this step you find out what your computer can run, install [Ollama](https://ollama.com), and start your first local model. You need a Linux or macOS computer, ideally with a GPU and 16 GiB of free memory, and Python 3. Integrated GPUs are fine.
+In this step you find out what your computer can run, install
+[Ollama](https://ollama.com), and start your first local model. Along the 
+way you learn about basic properies of models. You need a Linux or macOS
+computer, ideally with a GPU and at least 16 GiB of free memory, and
+Python 3.  Integrated GPUs are fine.
 
 - [Quick start](#quick-start): the steps to follow
 - [Reference](#reference): how it works, other models, GPU setup and troubleshooting
@@ -32,9 +36,11 @@ The steps below use `qwen3.5:4b`. If the script suggests another model, use that
 
 ### 2. Install Ollama and monitoring tools
 
-Ollama runs the models. `htop` shows what the CPU and memory are doing, and `nvtop` does the same for the GPU.
+Ollama runs the models. `htop` shows what the CPU and memory are doing,
+and `nvtop` does the same for the GPU.
 
-**Linux** (Ubuntu or Debian; elsewhere, use your own package manager for the tools):
+**Linux** (Ubuntu or Debian; elsewhere, use your own package manager
+for the tools):
 
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh
@@ -64,9 +70,13 @@ ollama pull qwen3.5:4b      # a 3.3 GB download
 ollama run qwen3.5:4b
 ```
 
-Ask it something, and type `/bye` to leave. To watch the GPU work, run `nvtop` in a second terminal while it answers.
+Ask it something, and type `/bye` to leave. To watch the GPU work, run
+`nvtop` in a second terminal while it answers. You should see activity
+in `nvtop` whenever the model is working on questions.
 
-### 4. Measure it
+### 4. Measure model performance
+
+The `benchmark.py` runs a simple prompt to test model performance. 
 
 ```bash
 python3 benchmark.py
@@ -84,13 +94,17 @@ Typical turn    19.8 s
 Test time       10.5 s
 ```
 
-It prints a dot every 3 seconds while it works. `Typical turn` estimates how long the agent would wait for a 5,000-token prompt and a 200-token answer. `Test time` includes loading the model if it isn't already in memory.
+It prints a dot every 3 seconds while it works. `Typical turn` estimates
+how long the agent would wait for a 5,000-token prompt and a 200-token
+answer. `Test time` includes loading the model if it isn't already
+in memory.
 
-`On the GPU` should be 100%. If you have a GPU and see less, go to [GPU setup](#gpu-setup). To try other models, see [Comparing models](#comparing-models).
+`On the GPU` should be 100%. If you have a GPU and see less, go to [GPU
+setup](#gpu-setup). To try other models, see [Comparing models](#comparing-models).
 
 ### 5. Call it over HTTP
 
-Programs use the model through Ollama's HTTP API:
+Programs invoke the model through Ollama's HTTP API:
 
 ```bash
 curl http://localhost:11434/api/chat -d '{
@@ -101,7 +115,8 @@ curl http://localhost:11434/api/chat -d '{
 }'
 ```
 
-The answer is in `message.content`. The agent is built on this one call.
+The answer is in `message.content`. This is the principle API call used
+by agents.
 
 **Next:** [Step 2, ClickHouse](../clickhouse/README.md).
 
@@ -115,20 +130,28 @@ The answer is in `message.content`. The agent is built on this one call.
 | Speed of that memory | How fast the model writes replies |
 | GPU computing power | How fast the model reads prompts |
 
-A graphics card has its own memory, and a model runs at full speed only if it fits there. Integrated GPUs and Apple Silicon share the computer's memory, so they can fit larger models but usually run them more slowly. Other programs use that memory too.
+A graphics card has its own memory, and a model runs at full speed only
+if it fits there. Integrated GPUs and Apple Silicon share the computer's
+memory, so they can fit larger models but usually run them more slowly.
+Other programs use that memory too.
 
-An agent sends long prompts, because they include its instructions, the conversation and any query results. That makes reading speed important, and it's where a GPU helps most. The same laptop with and without its integrated GPU:
+An agent sends long prompts, because they include its instructions, the
+conversation and any query results. That makes reading speed important,
+and it's where a GPU helps most. The same laptop with and without its
+integrated GPU:
 
 | `qwen3.5:4b` on a Radeon 860M laptop | Reads prompts | Writes replies |
 |---|---|---|
 | GPU | 438 tokens/s | 23 tokens/s |
 | CPU only (`benchmark.py --cpu`) | 138 tokens/s | 17 tokens/s |
 
-[Learn more](#learn-more) links to introductions to GPUs, model files and Ollama itself.
+[Learn more](#learn-more) has links to introductions to GPUs, model files and Ollama itself.
 
 ### Choosing a model
 
-The agent needs a model that can call tools; `benchmark.py` tells you whether yours can. `hardware.py` chooses from these:
+The agent needs a model that can call tools; not all models can do
+so. `benchmark.py` tells you whether yours can. `hardware.py` chooses
+from these:
 
 | Model | Download | Free memory to have |
 |---|---|---|
@@ -137,9 +160,13 @@ The agent needs a model that can call tools; `benchmark.py` tells you whether yo
 | `qwen3.5:9b` | 6.6 GB | 10 GiB |
 | `qwen3.5:27b` | 17 GB | 22 GiB |
 
-The free memory allows for a 32,768-token context and some room to spare. The figure for `4b` is based on measurement; the others are estimates.
+The free memory allows for a 32,768-token context and some room to spare.
+The figure for `4b` is based on measurement; the others are estimates.
 
-Larger models usually give better answers but are slower. On the laptop above, a 27B model (`qwen3.8:27b`) read 73 tokens/s and wrote 6. On shared memory, start with `4b` even if a larger one fits. Smaller models make more mistakes when using tools.
+Larger models usually give better answers but are slower. On the laptop
+above, a 27B model (`qwen3.8:27b`) read 73 tokens/s and wrote 6. On
+shared memory, start with `4b` even if a larger one fits. Be aware that
+smaller models may make more mistakes when using tools.
 
 ### Comparing models
 
@@ -163,7 +190,9 @@ Larger models usually give better answers but are slower. On the laptop above, a
    python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output horizontal
    ```
 
-This measures speed, not quality. To judge the answers, ask each model the same questions with `ollama run NAME`, or use the agent's `--model` option. Delete models you don't want with `ollama rm NAME`.
+This measures speed, not quality. To judge the answers, ask each model
+the same questions with `ollama run NAME`, or use the agent's `--model`
+option. Delete models you don't want with `ollama rm NAME`.
 
 ### Benchmark options
 
@@ -185,29 +214,43 @@ To save results for a spreadsheet:
 python3 benchmark.py --model qwen3.5:4b qwen3.8:27b --output csv > results.csv
 ```
 
-Only results go into the file; progress and warnings still appear on the screen.
+Only results go into the file; progress and warnings got to stderr and
+still appear on the screen.
 
-The test sends about 1,500 tokens of made-up log lines and asks for a story, which it stops at 128 tokens. Use `--verbose` to see both.
+The test sends about 1,500 tokens of made-up log lines and asks for a
+story, which it stops at 128 tokens. Use `--verbose` to see both.
 
 ### Context size
 
-The context is everything the model can take into account at once, measured in tokens (a token is part of a word). A larger one uses more memory: `qwen3.5:4b` takes 4.2 GB at 32,768 tokens and 5.7 GB at 65,536.
+The context is everything the model can take into account at once,
+measured in tokens (a token is part of a word). A larger one uses more
+memory: `qwen3.5:4b` takes 4.2 GB at 32,768 tokens and 5.7 GB at 65,536.
 
-The agent asks Ollama for the size it needs, so Ollama itself needs no setting. To try a size, use `python3 benchmark.py --context 65536`.
+The agent asks Ollama for the size it needs, , which gives you a default
+setting. To try a different size, the `--context` option. Example:
+`python3 benchmark.py --context 65536`.
 
 ### GPU setup
 
-First check whether the GPU is being used. Run a model, then:
+First check whether the GPU is being used. Run a model, then while it is 
+running excute:
 
 ```bash
 ollama ps
 ```
 
-`PROCESSOR` should show `100% GPU`. If it shows some CPU use, the model may simply be too big, so try a smaller one. If it's all CPU, find your GPU below. Ollama's [GPU page](https://docs.ollama.com/gpu) lists what is supported.
+`PROCESSOR` should show `100% GPU`. If it shows some CPU use, the model
+may simply be too big, so try a smaller one. If it's all CPU, find your
+GPU below. Ollama's [GPU page](https://docs.ollama.com/gpu) lists what
+is supported.
 
-**Apple Silicon:** works without setup. Don't run Ollama in Docker on a Mac, because containers there can't use the GPU. Intel Macs use the CPU only.
+**Apple Silicon:** works without setup. Don't run Ollama in Docker on
+a Mac, because containers there can't use the GPU. Intel Macs use the
+CPU only.
 
-**NVIDIA:** needs NVIDIA's driver, version 550 or newer (570 for some older cards). `nvidia-smi` should list your GPU. If Ollama goes back to the CPU after the computer sleeps, run:
+**NVIDIA:** needs NVIDIA's driver, version 550 or newer (570 for some
+older cards). `nvidia-smi` should list your GPU. If Ollama goes back to
+the CPU after the computer sleeps, run:
 
 ```bash
 sudo rmmod nvidia_uvm && sudo modprobe nvidia_uvm
@@ -239,6 +282,10 @@ Don't set `HSA_OVERRIDE_GFX_VERSION`, although many guides suggest it. On the 86
 
 **Intel GPUs on Linux:** Ollama uses Vulkan, which may need extra packages from your distribution.
 
+Final note: Documentation on GPU setup for Ollama is somewhat sparse.
+Frontier models like Claude Opus or OpenAI Astra can solve problems with
+GPUs quickly, so lean on these if you run into trouble.
+
 ### Changing Ollama's settings
 
 Ollama reads its settings from environment variables when it starts.
@@ -263,6 +310,8 @@ cat ~/.ollama/logs/server.log                 # macOS
 ```
 
 ### Ollama's HTTP API
+
+See the following to learn more about APIs for Ollama: 
 
 - [API guide](https://docs.ollama.com/api): each call, with examples
 - [OpenAPI specification](https://docs.ollama.com/openapi.yaml): the formal definition of every call and field
@@ -294,11 +343,11 @@ Ollama also offers an [OpenAI-compatible API](https://docs.ollama.com/api/openai
 ### Learn more
 
 **How Ollama works.** Ollama runs in the background and waits for HTTP
-requests. When a request names a model, Ollama loads the model's file into
-memory, on the GPU if it fits, and starts an engine such as llama.cpp to
-run it. The engine reads the prompt, then writes the reply one token at a
-time. The model stays loaded for 5 minutes after its last use, so that the
-next request starts quickly.
+requests. When a request names a model, Ollama loads the model's file
+into memory, on the GPU if it fits, and starts an engine such as llama.cpp
+to run it. The engine reads the prompt, then writes the reply one token
+at a time. The model stays loaded for 5 minutes after its last use, so
+that the next request starts quickly.
 
 - [Ollama FAQ](https://docs.ollama.com/faq): loading models, GPU use, context size and where models are stored
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): the engine that runs many of Ollama's models
@@ -308,18 +357,18 @@ next request starts quickly.
 its weights, its vocabulary and its settings. The weights are usually
 quantized, which means stored with fewer bits to save memory, at a small
 cost in quality. `ollama show qwen3.5:4b` gives the type as `Q4_K_M`:
-roughly 4 to 5 bits per weight (`Q4`), a method called K-quants (`K`), and
-the medium-sized variant (`M`).
+roughly 4 to 5 bits per weight (`Q4`), a method called K-quants (`K`),
+and the medium-sized variant (`M`).
 
 - [GGUF on Hugging Face](https://huggingface.co/docs/hub/gguf): an introduction, with a table of quantization types
 - [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md): the formal definition
 
-**GPUs.** A GPU does thousands of simple calculations at once, which suits
-the matrix arithmetic in a model. Reading a prompt depends mostly on that
-computing power. Writing a reply depends mostly on memory speed, because
-the model's weights are read again for every token. That is why an
-integrated GPU, which shares the computer's memory, helps much more with
-reading than with writing.
+**GPUs.** A GPU does thousands of simple calculations at once, which
+suits the matrix arithmetic in a model. Reading a prompt depends mostly
+on that computing power. Writing a reply depends mostly on memory speed,
+because the model's weights are read again for every token. That is why
+an integrated GPU, which shares the computer's memory, helps much more
+with reading than with writing. Some helpful references:
 
 - [CPU vs GPU](https://blogs.nvidia.com/blog/whats-the-difference-between-a-cpu-and-a-gpu/): an introduction to parallel processing, from NVIDIA
 - [Integrated and discrete graphics](https://www.intel.com/content/www/us/en/support/articles/000057824/graphics.html): shared and dedicated memory, from Intel

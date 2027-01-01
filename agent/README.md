@@ -1,21 +1,21 @@
-# Step 3: Build the agent
+# Agent Lab Step 3: Build the agent
 
 In this step you run a small command-line agent and try each thing it
 can do. It is plain Python with no packages to install, and talks to
 Ollama over HTTP, so you can see exactly what is sent. [Step 1](../model/README.md#ollamas-http-api) describes the API.
 
 You need Python 3.9 or newer, and Ollama running `qwen3.5:4b` (or a
-comparable model) from [step 1](../model/README.md). Section 5 also needs
+comparable model) from [step 1](../model/README.md). Sections 5 and 6 need
 ClickHouse from [step 2](../clickhouse/README.md).
 
 - [Quick start](#quick-start): a tour of the agent
-- [Reference](#reference): commands, how it works, and how to extend it
+- [Reference](#reference): commands, how the agent works, and how to extend it
 
 ## Quick start
 
 Run all commands from this `agent` directory.
 
-### 1. Start the agent and ask a question
+### 1. Start the agent and switch models
 
 ```bash
 python3 agent.py
@@ -25,30 +25,122 @@ If you chose another model in step 1, add `--model NAME`. Type at the `>` prompt
 
 ```
 > What is ClickHouse good at?
-> Which of those matters most for typical applications like web analytics?
 ```
 
-The second question works because the agent sends the whole conversation each time. The model itself remembers nothing.
+The model isn't part of the agent. Ollama runs it, and the agent only
+sends it text, so you can change models at any time. To have two to
+choose from, download a small one in a second terminal:
 
-### 2. Change its instructions and settings
+```bash
+ollama pull qwen3.5:2b
+```
 
-The system prompt tells the model how to behave. `/clear` starts a new conversation, so that earlier answers don't influence the next one:
+Then list your models and switch. The star marks the one in use:
+
+```
+> /model
+  qwen3.5:2b     2.7 GB
+* qwen3.5:4b     3.3 GB
+> /model qwen3.5:2b
+> What is ClickHouse good at?
+> /model qwen3.5:4b
+```
+
+Compare the answers and the speed; `/stats` shows the speed of the last
+reply. The first reply after a switch is slower, because Ollama has to load
+the model.
+
+### 2. Context, or how agents remember conversations
+
+The *context* is all the text the model receives with a request: the system
+prompt, the conversation so far and your new question. It is the only thing
+the model knows about you. Tell the agent your name, then ask for it:
 
 ```
 > /clear
-> /system Talk like a pirate. Answer in one sentence.
+> My name is Ada, and I look after a ClickHouse server.
+> What is my name?
+```
+
+The model seems to remember, but it doesn't. The agent keeps the
+conversation, and sends all of it each time. See for yourself:
+
+```
+> /history
+> /stats
+```
+
+`/history` shows exactly what is sent, and `/stats` how much of the
+context is used. Now ask a model that has never heard your name:
+
+```
+> /model qwen3.5:2b
+> What is my name?
+> /model qwen3.5:4b
+```
+
+The model "answers" correctly, because the agent sent it the same
+conversation.
+
+The context has a limit, so an agent can't keep everything word for word.
+`/compact` replaces older turns with a summary. The agent also does this by
+itself when the context is nearly full:
+
+```
+> /compact
+> /history
+```
+
+Finally, have the agent forget, and ask the first model again:
+
+```
+> /clear
+> What is my name?
+```
+
+It has no idea, although you told it a minute ago. **Agents have memory.
+Models don't.**
+
+### 3. Modifying behavior with settings
+
+A model is run by an *inference engine*: text goes in, and the likeliest
+next words come out. It does what each request tells it to, and keeps no
+settings from one request to the next. The agent by contrast preserves
+settings, and resends them every time. Limit the length of replies, and
+ask twice:
+
+```
+> /clear
+> /set num_predict 20
+> What is ClickHouse good at?
+> /clear
+> What is ClickHouse good at?
+```
+
+Both replies are cut off. `/clear` made the agent forget the conversation,
+but not its settings. To see them being sent, turn on verbose logging
+and look at `options` in the request:
+
+```
+> /set num_predict 1024
+> /set temperature 0
+> /set verbose true
+> Is 91 a prime number?
+> /set verbose false
+```
+
+The system prompt, which tells the model how to behave, works in the same
+way. The agent keeps it, and puts it first in every request:
+
+```
+> /clear
+> /system Talk like Chaucer. Answer in one sentence.
 > What is ClickHouse good at?
 > /system You are a helpful assistant. Be concise.
 ```
 
-Settings control how the model writes its replies. For example, turn on `think` to see its chain of thought, shown dimmed before the answer:
-
-```
-> /set think true
-> Is 91 a prime number?
-> /set think false
-> /set temperature 0
-```
+Use `/clear` when you change it, so that earlier answers don't influence the
+next one.
 
 `/set` alone shows the current values. These are the ones you are most likely to change:
 
@@ -59,9 +151,11 @@ Settings control how the model writes its replies. For example, turn on `think` 
 | `num_ctx` | 32768 | The context size: how many tokens the model can take into account, including its reply. Larger values use more memory. |
 | `num_predict` | 1024 | The longest reply allowed, in tokens. Reasoning counts too, so raise this if `think` is on and replies are cut off. |
 
-The [reference](#all-settings) describes the rest.
+To see the model's chain of thought, shown dimmed before the answer,
+use `/set think true`. The [reference](#all-settings) describes the
+other settings.
 
-### 3. Watch it use a tool
+### 4. Watch the agent use a tool
 
 A model can't know the time, so the agent offers it a tool:
 
@@ -73,59 +167,119 @@ A model can't know the time, so the agent offers it a tool:
 The model asks for the tool, the agent runs it and sends back the result,
 and the model answers. Every agent is built on this loop.
 
-### 4. Give it a skill
-
-A skill is a file of instructions that the model reads only when it needs them. Skills are located in the skills directory along with agent.py. You can 
-list them with /skills. The agent will invoke them automatically when 
-they are relevant. Use `/set think True` to see the invocation process. 
+To follow one question from start to finish, show the HTTP requests:
 
 ```
-> /skills
-> Write this up. After a bad Postgres upgrade, eCommerce orders were down for 45 minutes. Problem was solved by rolling back the changes. 
+> /clear
+> /set verbose true
+> What time is it?
+> /set verbose false
 ```
 
-The model loads the `incident-report` skill and follows its format. You
-can read it in [skills/incident-report](skills/incident-report/SKILL.md).
+There are two requests, marked `-->`, each followed by the model's reply:
 
-### 5. Query ClickHouse
+| | What to look for |
+|---|---|
+| Request 1 | `messages` holds the system prompt and your question. `tools` describes `get_time`. |
+| Reply 1 | `content` is empty. Instead, `tool_calls` asks for `get_time`. |
+| *The agent* | It runs the function on your computer. The model never runs anything itself. |
+| Request 2 | `messages` has grown: it now includes the model's tool call, and a `tool` message with the time. |
+| Reply 2 | `content` holds the answer, and there are no `tool_calls`, so the loop ends. |
 
-MCP servers give an agent tools from other programs. Connect to the one
-you started in step 2. Use `/clear` first, because a small model can
-confuse a new task with an earlier one:
+### 5. Connect to ClickHouse
+
+So far, the model knows nothing about your database. Ask it anyway:
+
+```
+> /clear
+> How many orders are in the shop.orders table?
+```
+
+It may say that it can't execute SQL, or it may make up a number.
+
+An MCP server gives an agent tools from another program. You started one
+for ClickHouse in step 2. First, give ClickHouse some data. In a second
+terminal, start a small web shop from this directory, and leave it running:
+
+```bash
+python3 webshop.py run
+```
+
+It records orders and page views, and prints a line when something changes.
+Now connect the agent to the MCP server, and see what it offers:
 
 ```
 > /clear
 > /mcp connect clickhouse
-> How many requests were there on 3 December 2026?
+> /mcp
 ```
 
-The agent shows each query and asks before it runs. Answer `y`. The right
-answer is 28,800.
-
-Now try a harder question, which uses both skills:
-
-```
-> Something went wrong in our online shop on 5 December 2026. Use ClickHouse to find out what happened and why, then write an incident report.
-```
-
-Small models make mistakes, so check the queries before you trust the
-answer.
-
-### 6. Manage the context
-
-Everything so far is sent with each question, and the model can take
-only so much:
+The model now has a tool, `execute_query`. Ask in plain English, and it
+writes the queries it needs to answer. Try questions like the following to 
+see how the MCP server enables the agent to converse with ClickHouse. 
 
 ```
-> /stats
-> /compact
-> What caused the problem in the shop?
-> /history
+> What tables are in the shop database, and what is in them?
+> How many orders are in the shop.orders table, and what are the total sales for each product?
+> Which page is viewed most often?
 ```
 
-`/compact` replaces older turns with a summary. `/history` shows exactly what the model now receives. The agent also compacts by itself when the context is nearly full.
+The agent shows each query and asks before it runs. Answer `y`, or `a`
+to stop asking. If a query fails, for example because the model guessed
+a column name, watch how it reads the error and tries again.
 
-Type `/quit` to leave.
+### 6. Diagnose a problem with a skill
+
+A skill is a file of instructions that the model reads only when it needs
+them. Skills are located in the skills directory along with agent.py. You
+can list them with /skills. The agent will invoke them automatically when
+they are relevant. Use `/set think True` to see the invocation process.
+
+The [clickhouse-errors](skills/clickhouse-errors/SKILL.md) skill explains
+how to find the cause of an error.
+
+Try it on a real case from Altinity support. A new release of the shop adds a
+materialized view, which summarizes page views per minute. It looks
+harmless. Release it from a third terminal, also in this directory:
+
+```bash
+python3 webshop.py break mv
+```
+
+In about 15 seconds, the shop reports that page views have failed. Then ask
+the agent. Use `/clear` first, because a small model can confuse a new task
+with an earlier one:
+
+```
+> /clear
+> /skills
+> Our shop application has started to report errors. Find out what is wrong in ClickHouse and how to fix it.
+```
+
+The model loads the skill, runs queries to prove the cause, and suggests
+SQL to fix it. Small models make mistakes, so check the evidence and
+the SQL.
+
+The agent can only read, so applying the fix is up to you. In the third
+terminal, open a ClickHouse client and paste the SQL:
+
+```bash
+cd ../clickhouse
+docker compose exec clickhouse clickhouse-client
+```
+
+The shop should report that page views are `ok` again.
+
+You can make ClickHouse go wrong in other ways: `parts`, `upgrade` and
+`rollback`. `python3 webshop.py break --help` explains them. Use
+`/clear` in the agent before each one. `python3 webshop.py reset` gives
+you healthy web shop data at any time.
+
+### 7. Leaving and tidying up
+
+Type `/quit` to leave the agent at any time. Press Ctrl-C to stop the
+web shop application. Clean up data by executing `DROP DATABASE shop' 
+on ClickHouse. 
 
 ## Reference
 
@@ -140,6 +294,7 @@ Type `/quit` to leave.
 | `mcp_tools.py` | Connects to MCP servers and calls their tools |
 | `mcp.json` | The list of MCP servers |
 | `example_mcp.py` | The example MCP server |
+| `webshop.py` | The application that you break and the agent diagnoses |
 
 ### Command line
 
@@ -178,7 +333,7 @@ python3 agent.py --system "Talk like a pirate."    # start with another system p
 
 ### All settings
 
-Change these with `/set NAME VALUE`. The first four are explained in the [quick start](#2-change-its-instructions-and-settings).
+Change these with `/set NAME VALUE`. The first four are explained in the [quick start](#3-see-who-decides-settings).
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -201,9 +356,8 @@ Change `temperature` first, and leave the others alone unless you have a reason.
 ### See what is sent
 
 `/set verbose true`, or starting with `--verbose`, shows each HTTP
-request to Ollama and its response. Ask "What time is it?" with it on to
-see the tool loop: one request where the model asks for the tool, and a
-second that includes the result.
+request to Ollama and its response. The [quick start](#4-watch-it-use-a-tool)
+explains what to look for.
 
 Ollama streams a reply as many small pieces. The log joins them into one
 and adds Ollama's timings and token counts. 
@@ -245,8 +399,8 @@ Skills are defined in the [skills](skills) folder. Each one is a folder with a
 
 ```markdown
 ---
-name: incident-report
-description: Write an incident report in the standard format. Use when the user describes an outage.
+name: slow-queries
+description: How to find slow queries in ClickHouse. Use when the user says that queries are slow.
 ---
 Instructions for the model go here.
 ```
@@ -260,10 +414,44 @@ and `read_skill_file` for any other files. To choose a skill yourself,
 use `/skill`.
 
 - Names use lowercase letters, digits and hyphens, and should match the folder's name. Skills with errors are skipped, with a message at startup.
-- A skill that is useless without a certain MCP tool can say so with `needs-tool` under `metadata` in its header, as [clickhouse](skills/clickhouse/SKILL.md) does. The model is offered it only while a server with that tool is connected. Other agents ignore this setting.
+- A skill that is useless without a certain MCP tool can say so with `needs-tool` under `metadata` in its header, as [clickhouse-errors](skills/clickhouse-errors/SKILL.md) does. The model is offered it only while a server with that tool is connected. Other agents ignore this setting.
 - Loaded skills are kept in full through compaction, so they keep using context until `/clear`.
 - The agent reads skill files but never runs scripts from them. It ignores the specification's other optional settings, such as `allowed-tools`.
 - A skill's text steers the model, so only add skills you have read.
+
+The [clickhouse-errors](skills/clickhouse-errors/SKILL.md) skill tells the
+model how to diagnose a problem:
+
+1. Find the latest error in ClickHouse's query log.
+2. Read the guide for that kind of error.
+3. Run the guide's queries, which prove or disprove the cause.
+4. Report the problem, cause, evidence and fix.
+
+Small models do much better with exact queries than with general advice.
+With a first version of this skill, `qwen3.5:4b` guessed the cause without
+checking it, or explained an older problem. With exact queries it found the
+right cause in all 18 trials, although some details of its reports
+were wrong. That covers only the shop's four problems; expect less for others.
+
+To cover another error, add a guide to the skill's folder and list it in
+its `SKILL.md`. The existing guides are a good pattern.
+
+### The shop
+
+`webshop.py` is a small online shop that writes orders and page views to the
+`shop` database, and runs two reports. `break` releases a bad change. Try
+to solve these before you read this table:
+
+| Release | What it does | What goes wrong |
+|---|---|---|
+| `mv` | Adds a materialized view that summarizes page views per minute, in a table partitioned by `user_id` | Each user gets a partition, and parts in different partitions never merge, so the view's table gets too many parts. Each insert into `page_views` also fills that table, so it fails too. |
+| `parts` | Partitions page views by `user_id` | The same happens, but in `page_views` itself. Inserts fail with `TOO_MANY_PARTS`. |
+| `upgrade` | Changes the `amount` column to a String | The sales report fails, because `sum()` needs a number. Orders still work. |
+| `rollback` | Does the same, then changes `amount` back | One order has the amount `N/A`, so the change can never finish, and the sales report fails with `CANNOT_PARSE_TEXT`. |
+
+`reset` deletes the shop's data and creates its tables again. The shop
+limits these tables to 1,000 parts, so that the first two problems show quickly.
+ClickHouse's default limit is 100,000.
 
 ### MCP servers
 
@@ -273,12 +461,11 @@ This agent uses the [2025-06-18 version](https://modelcontextprotocol.io/specifi
 and only the parts it needs to list and call tools.
 
 Connect with `/mcp connect NAME`, or at startup with `--mcp NAME`.
-`mcp.json` lists three:
+`mcp.json` lists two:
 
 | Name | Server |
 |---|---|
 | `clickhouse` | The local ClickHouse from [step 2](../clickhouse/README.md) |
-| `altinity` | An [Altinity.Cloud cluster](../clickhouse/README.md#use-an-altinitycloud-cluster) |
 | `computer` | The [example server](#write-an-mcp-server) in this directory |
 
 Before each call, the agent shows what the model wants to run and asks
@@ -329,16 +516,16 @@ Then, in the agent:
 > How much memory does this computer have free, and is it busy?
 ```
 
-To add a
-tool, add an entry to its `TOOLS`: a description, a JSON Schema for
-the arguments, and the function to run. Restart it, then disconnect and
-reconnect the agent.
+To add a tool, add an entry to its `TOOLS`: a description, a JSON Schema
+for the arguments, and the function to run. Restart it, then disconnect
+and reconnect the agent.
 
-Return results a small model can't misread. This tool first gave the raw
-load average, and the model called 0.99 on a 16-thread computer "nearly
-at full capacity". A percentage fixed that.
+Return results a small model can't easily misread. This tool first gave
+the raw load average, and the model called 0.99 on a 16-thread computer
+"nearly at full capacity". A percentage fixed that.
 
-The server accepts connections only from this computer and has no sign-in.
+The MCP server accepts connections only from this computer and has no 
+authentication. 
 
 ### Compaction
 
@@ -347,7 +534,9 @@ When the next prompt would pass 75% of the context window (`num_ctx`,
 turns. The summary is added to the system prompt, and the last two turns
 are kept word for word. Small details from older turns can be lost.
 
-To see automatic compaction after only a few turns, use `/set num_ctx 4096`.
+To see automatic compaction after only a few turns, use `/set num_ctx
+4096`.  This reduces the context size, so that compaction triggers
+more quickly.
 
 A single message too big for the context window gives an error. Raise
 the limit with `/set num_ctx 65536`.
@@ -358,11 +547,14 @@ the limit with `/set num_ctx 65536`.
 |---|---|
 | `Cannot reach Ollama` | Start Ollama; see [step 1](../model/README.md#troubleshooting) |
 | `Ollama error 404` | Download the model: `ollama pull qwen3.5:4b` |
-| `cannot reach clickhouse` | Start ClickHouse; see [step 2](../clickhouse/README.md#start) |
+| `cannot reach clickhouse` | Start ClickHouse; see [step 2](../clickhouse/README.md#quick-start) |
 | `cannot reach computer` | Start `python3 example_mcp.py` in another terminal |
 | `Cannot use port 8082` | Use `--port` with another number, and change the address in `mcp.json` |
 | The model ignores a new system prompt | Use `/clear`: it tends to copy its earlier answers |
 | `the model kept asking for tools` | Use `/clear` and ask again, or ask something more specific |
+| `No APP_PASSWORD` | Add one, from the `clickhouse` directory: `echo "APP_PASSWORD=$(openssl rand -hex 16)" >> .env`. Then run `docker compose up -d --wait`. |
+| The agent finds no errors in the shop | Keep the shop running, and wait 10 seconds after the first failure. ClickHouse writes its log every few seconds. |
+| The agent reports a problem you already fixed | Use `/clear`, and check that the shop is running and failing now |
 | Wrong or invented answers | Try `/set temperature 0` or a larger model |
 
 ### Tests
@@ -372,6 +564,9 @@ python3 tests/test_agent.py agent.py
 python3 tests/test_skills.py
 python3 tests/test_mcp.py
 python3 tests/test_example_mcp.py
+python3 tests/test_webshop.py
 ```
 
-Add `--offline` to the first to run only the tests that need no model. See [tests/README.md](tests/README.md) for details and for what a new agent must provide.
+Add `--offline` to the first to run only the tests that need no model.
+See [tests/README.md](tests/README.md) for details and for what a new
+agent must provide.

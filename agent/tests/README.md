@@ -10,12 +10,13 @@ From the `agent` directory, give the agent's file:
 python3 tests/test_agent.py agent.py
 ```
 
-Three more files test the other parts: how skill files are read, the MCP client (using the small server in `fake_mcp.py`), and the example MCP server. They need no model, agent or ClickHouse:
+Four more files test the other parts: how skill files are read, the MCP client (using the small server in `fake_mcp.py`), the example MCP server, and the shop. They need no model, agent or ClickHouse:
 
 ```bash
 python3 tests/test_skills.py
 python3 tests/test_mcp.py
 python3 tests/test_example_mcp.py
+python3 tests/test_webshop.py
 ```
 
 The exit code is 0 if everything passes. A full run takes about 40 seconds on a Radeon 860M, and needs Ollama running with `qwen3.5:4b`.

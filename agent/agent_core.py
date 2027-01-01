@@ -267,10 +267,13 @@ class BaseAgent:
         made = []  # tool calls made for this question
         try:
             for calls_left in reversed(range(MAX_TOOL_ROUNDS)):
+                prompt = self.prompt()
                 if not calls_left:  # without tools, the model has to answer with what it has
+                    prompt.append({"role": "user", "content":  # sent once, not kept
+                                   "You can't use any more tools. Answer my question now with "
+                                   "what you have found, and say what is still uncertain."})
                     print(dim(f"[{MAX_TOOL_ROUNDS - 1} rounds of tools used, asking for an answer]"))
-                reply, self.last = self.call(self.prompt(),
-                                             self.tool_schemas() if calls_left else None)
+                reply, self.last = self.call(prompt, self.tool_schemas() if calls_left else None)
                 if not calls_left and reply.pop("tool_calls", None) and not reply["content"].strip():
                     raise RuntimeError("the model kept asking for tools and gave no answer; "
                                        "try again, or ask something more specific")

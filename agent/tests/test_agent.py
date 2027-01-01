@@ -388,11 +388,13 @@ class OfflineMCPTests(unittest.TestCase):
         def call(messages, tools=None, show=True, **overrides):
             reply = replies[min(len(offered), len(replies) - 1)]
             offered.append(bool(tools))
+            last_messages.append(messages[-1]["content"])
             message = {"role": "assistant", "content": reply if isinstance(reply, str) else ""}
             if not isinstance(reply, str):
                 message["tool_calls"] = [reply]
             return message, {"finish": "stop", "generated": 1, "used": 10, "speed": 1, "seconds": 1}
-        offered = []
+        offered, last_messages = [], []
+        self.last_messages = last_messages
         agent.call = call
         return offered
 
@@ -414,6 +416,8 @@ class OfflineMCPTests(unittest.TestCase):
             quiet(agent.ask, "Where is my order?")
         self.assertEqual((len(fake.calls), agent.messages), (1, []))
         self.assertEqual((offered[-2], offered[-1]), (True, False))
+        self.assertIn("any more tools", self.last_messages[-1])
+        self.assertNotIn("any more tools", self.last_messages[-2])
 
     def test_question_shows_hidden_characters(self):
         agent, _ = self.connect()
