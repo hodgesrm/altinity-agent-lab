@@ -1,4 +1,4 @@
-# Altinity Agent Lab for ClickHouse
+# Altinity Agent Lab for ClickHouse®
 
 Learn to set up and run an AI agent with a local model and
 [ClickHouse](https://clickhouse.com) on your laptop or development host.
@@ -129,3 +129,11 @@ The lab has been run on these systems with `qwen3.5:4b`, entirely on the GPU:
 | Ubuntu 26.04 laptop | AMD Ryzen AI 7 PRO 350 | 53.6 GiB usable | AMD Radeon 860M (integrated), can use up to 34.8 GiB of the computer's memory | Set `OLLAMA_IGPU_ENABLE=1`; Ollama uses Vulkan. See [GPU setup](model/README.md#gpu-setup). |
 
 To see the same details for your computer, run `python3 model/hardware.py`.
+
+## Notices
+
+This project was developed with the help of Claude Code (Opus and Sonnet
+models). Errors or lacunae are entirely the responsibility of the [human]
+contributors. ClickHouse® is a registered trademark of ClickHouse, Inc.;
+The project and its contributors are not affiliated with or associated
+with ClickHouse, Inc.
